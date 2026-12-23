@@ -1,0 +1,59 @@
+// Copyright 2026 The getrandom-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The system call `getrandom`, made until the buffer is full: the crate's backend `linux_raw`.
+
+use crate::Error;
+use std::os::linux;
+
+/// The kernel's answer to an interrupted call. It is the same on every architecture.
+const EINTR: isize = -4;
+
+/// No flags: the pool of `/dev/urandom`, and a call that waits until that pool is seeded.
+const FLAGS: u32 = 0;
+
+/// The error for an answer that is no count of bytes.
+fn from_answer(answer: isize) -> Error
+    ensures { result ≡ specs.error_of answer }
+{
+    if answer < -2147483648 || answer > 2147483647 {
+        Error::UNEXPECTED
+    } else {
+        Error::from_neg_error_code(answer as i32)
+    }
+}
+
+#[partial]
+#[never_panics]
+#[unconfined]
+pub(crate) fn fill_inner(dest: &mut [u8]) -> Result<(), Error>
+    requires { 0 < length dest.old }
+    always io { specs.Own (specs.Asking (length dest.old) io.old) io.log }
+    ensures io {
+        (calls : List specs.Exchange) × (io.old ++ calls ≡ io.new)
+        × elim result [
+          | Ok _ ↦ specs.Ends (length dest.old) calls specs.filled × (dest.new ≡ specs.joined calls)
+          | Err error ↦ specs.Ends (length dest.old) calls (specs.failed error)
+        ]
+    }
+{
+    let mut rest = dest;
+    loop {
+        let answer = linux::getrandom(rest, FLAGS);
+        if answer > 0 {
+            let count = answer as usize;
+            let room = rest.len();
+            if count > room {
+                return Err(Error::UNEXPECTED);
+            }
+            rest = rest.split_at_mut(count).1;
+            if rest.is_empty() {
+                return Ok(());
+            }
+        } else if answer == 0 {
+            return Err(Error::UNEXPECTED);
+        } else if answer != EINTR {
+            return Err(from_answer(answer));
+        }
+    }
+}

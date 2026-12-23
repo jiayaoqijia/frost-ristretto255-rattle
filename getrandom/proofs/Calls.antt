@@ -1,0 +1,243 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What one more call of `getrandom` does to the calls so far, and to the buffer.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.getrandom.specs use
+    Asked, Asking, Asks, Ends, Exchange, Step, UNEXPECTED, error_of, failed, filled, joined, more, none_yet,
+    one_more, step, written
+from Rattle.getrandom.specs.Lemmas use joined_snoc, written_nothing
+from Rattle.getrandom.types use error-Error as Error
+from Rattle.std.specs.System.Linux use Appends, Gave, request
+from RattleIntegers.Integer use neg_ℤ, negsuc, pos, positive_part, ℤ, ◌<ℤ◌, ◌≤ℤ◌
+from RattleLinuxSignatures.Signatures use named
+use RattleSpecs.SystemCalls as Signature
+from native.List use drop, get_or, length, take
+from std.List use List, [], append-nil, append_assoc, ◌++◌, ◌∷◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Lists
+
+pub take_fits : (n : ℕ) (xs : List ℕ) → length (take n xs) ≡ n → n ≤ length xs
+take_fits zero _ _ = omega
+take_fits (suc _) [] full = absurd (omega only full)
+take_fits (suc n) (_ ∷ rest) full = omega only (take_fits n rest (omega only full))
+
+pub taken_twice : (count most : ℕ) (bytes : List ℕ)
+    → count ≤ most
+    → take count (take most bytes) ≡ take count bytes
+taken_twice zero _ _ _ = refl
+taken_twice (suc _) zero _ few = absurd (omega only few)
+taken_twice (suc _) (suc _) [] _ = refl
+taken_twice (suc count) (suc most) (byte ∷ rest) few =
+    ap (byte ∷◌) (taken_twice count most rest (omega only few))
+
+pub length_dropped : (n : ℕ) (xs : List ℕ) → length (drop n xs) ≡ length xs - n
+length_dropped zero _ = omega
+length_dropped (suc _) [] = omega
+length_dropped (suc n) (_ ∷ rest) = omega only (length_dropped n rest)
+
+pub empty_if_no_length : (bytes : List ℕ) → length bytes ≡ 0 → bytes ≡ []
+empty_if_no_length [] _ = refl
+empty_if_no_length (_ ∷ _) empty = absurd omega
+
+-- ---- One answer
+
+pub positive : (answer : ℤ) → pos 0 <ℤ answer → (n : ℕ) × (answer ≡ pos (suc n))
+positive (pos zero) above = absurd omega
+positive (pos (suc n)) _ = (n, refl)
+positive (negsuc _) above = absurd omega
+
+pub negative : (answer : ℤ) → answer ≤ℤ pos 0 → ¬ (answer ≡ pos 0) → (k : ℕ) × (answer ≡ negsuc k)
+negative (pos zero) _ not_zero = absurd (not_zero refl)
+negative (pos (suc _)) below _ = absurd omega
+negative (negsuc k) _ _ = (k, refl)
+
+pub step_over : (left n : ℕ) → left < suc n → step left (pos (suc n)) ≡ failed UNEXPECTED
+step_over left n over = grind
+
+pub step_done : (left n : ℕ) → suc n ≡ left → step left (pos (suc n)) ≡ filled
+step_done left n same = grind
+
+pub step_more : (left n : ℕ) → suc n < left → step left (pos (suc n)) ≡ more (left - suc n)
+step_more left n under = grind
+
+pub step_error : (left k : ℕ) → ¬ (k ≡ 3) → step left (negsuc k) ≡ failed (error_of (negsuc k))
+step_error left k other = grind
+
+-- ---- One call
+
+abbrev pub first_of : Exchange → List ℕ
+first_of call = get_or call.received 0 []
+
+pub written_of : (call : Exchange) (count : ℕ) → call.result ≡ pos count → written call ≡ take count (first_of call)
+written_of call count is =
+    ap (λ answer. elim answer [ pos n ↦ take n (first_of call) | negsuc _ ↦ [] ]) is
+
+-- The model's rule for this call: it counts no more bytes than it wrote.
+pub counted : (call : Exchange) (count : ℕ)
+    → Signature.IsAnswer (named "getrandom") call (pos count)
+    → count ≤ length (first_of call)
+counted _ _ it = it.0
+
+pub record Called (before calls after : List Exchange) (left : ℕ) (new : List ℕ) (answer : ℤ) : Type 0 where
+  pub call : Exchange
+  pub logged : before ++ (calls ++ [ call ]) ≡ after
+  pub asks : Asks left call
+  pub is : call.result ≡ answer
+  pub starts : (count : ℕ) → answer ≡ pos count → (count ≤ length new) × (take count new ≡ written call)
+
+pub called : (before calls middle after : List Exchange) (old new : List ℕ) (answer : ℤ)
+    → before ++ calls ≡ middle
+    → (made : Appends (request "getrandom" [ length old, 0 ] []) middle after)
+    → Gave made.call [ (old, new) ] answer
+    → Called before calls after (length old) new answer
+called before calls middle after old new answer so_far made gave =
+    let call = made.call in
+    let got = first_of call in
+    let (is, ((same, starts), _)) = gave in
+    record {
+      call = call;
+      logged = sym (append_assoc before calls [ call ]) ∙ ap (◌++ [ call ]) so_far ∙ made.is_next;
+      asks = made.is_call.0;
+      is = sym is;
+      starts = λ count counts.
+          let few : count ≤ length got =
+            counted call count
+              (subst (Signature.IsAnswer (named "getrandom") call) (sym is ∙ counts) made.is_call.1) in
+          let fits : length got ≤ length new = take_fits (length got) new (ap length starts) in
+          (omega only (few, fits),
+            sym (taken_twice count (length got) new few) ∙ ap (take count) starts
+              ∙ sym (written_of call count (sym is ∙ counts)));
+    }
+
+-- ---- The loop
+
+abbrev pub Inv : (size : ℕ) (before now : List Exchange) (all_new rest_old rest_new : List ℕ) → Type 0
+Inv size before now all_new rest_old rest_new =
+    (calls : List Exchange) × (before ++ calls ≡ now) × Asked size calls (length rest_old)
+    × (all_new ≡ joined calls ++ rest_new) × (0 < length rest_old)
+
+abbrev pub Failed : (size : ℕ) (before after : List Exchange) (error : Error) → Type 0
+Failed size before after error =
+    (calls : List Exchange) × (before ++ calls ≡ after) × Ends size calls (failed error)
+
+abbrev pub Filled : (size : ℕ) (before after : List Exchange) (all_new : List ℕ) → Type 0
+Filled size before after all_new =
+    (calls : List Exchange) × (before ++ calls ≡ after) × (Ends size calls filled × (all_new ≡ joined calls))
+
+mod _ (size : ℕ) (before middle after : List Exchange) (all_new old new rest_new : List ℕ) (answer : ℤ)
+    (inv : Inv size before middle all_new old rest_new)
+    (made : Appends (request "getrandom" [ length old, 0 ] []) middle after)
+    (gave : Gave made.call [ (old, new) ] answer) where
+
+  it : Called before inv.0 after (length old) new answer
+  it = called before inv.0 middle after old new answer inv.1 made gave
+
+  pub fails : (error : Error) → step (length old) answer ≡ failed error → Failed size before after error
+  fails error is =
+      (inv.0 ++ [ it.call ], it.logged,
+        (inv.0, length old, it.call, inv.2, refl, it.asks, ap (step (length old)) it.is ∙ is))
+
+  pub fails_over : (count : ℕ)
+      → pos 0 <ℤ answer
+      → count ≡ positive_part answer
+      → length new < count
+      → length new ≡ length old
+      → Failed size before after UNEXPECTED
+  fails_over count above counts over same =
+      let (n, is) = positive answer above in
+      let part : positive_part answer ≡ suc n = ap positive_part is in
+      fails UNEXPECTED
+        (ap (step (length old)) is ∙ step_over (length old) n (omega only (counts, part, over, same)))
+
+  pub fails_zero : answer ≡ pos 0 → Failed size before after UNEXPECTED
+  fails_zero is = fails UNEXPECTED (ap (step (length old)) is)
+
+  pub fails_other : (error : Error)
+      → answer ≤ℤ pos 0
+      → ¬ (answer ≡ pos 0)
+      → ¬ (answer ≡ neg_ℤ (pos 4))
+      → error ≡ error_of answer
+      → Failed size before after error
+  fails_other error below not_zero not_interrupted reports =
+      let (k, is) = negative answer below not_zero in
+      fails error
+        (ap (step (length old)) is
+          ∙ step_error (length old) k (λ interrupted. not_interrupted (is ∙ ap negsuc interrupted))
+          ∙ ap failed (sym (reports ∙ ap error_of is)))
+
+  pub fills : (count : ℕ) (tail : List ℕ)
+      → pos 0 <ℤ answer
+      → count ≡ positive_part answer
+      → rest_new ≡ take count new ++ tail
+      → tail ≡ drop count new
+      → length tail ≡ 0
+      → count ≤ length new
+      → length new ≡ length old
+      → Filled size before after all_new
+  fills count tail above counts rest_is tail_is empty few same =
+      let (n, is) = positive answer above in
+      let part : positive_part answer ≡ suc n = ap positive_part is in
+      let all : suc n ≡ length old =
+        omega only (counts, part, few, same, empty, ap length tail_is, length_dropped count new) in
+      let counted : answer ≡ pos count = is ∙ ap pos (sym (counts ∙ part)) in
+      (inv.0 ++ [ it.call ], it.logged,
+        ((inv.0, length old, it.call, inv.2, refl, it.asks,
+            ap (step (length old)) (it.is ∙ is) ∙ step_done (length old) n all),
+          inv.3
+            ∙ ap (joined inv.0 ++◌)
+                (rest_is ∙ ap (take count new ++◌) (empty_if_no_length tail empty) ∙ append-nil (take count new)
+                  ∙ (it.starts count counted).1)
+            ∙ sym (joined_snoc inv.0 it.call)))
+
+  pub continues : (count : ℕ) (tail_old tail_new : List ℕ)
+      → pos 0 <ℤ answer
+      → count ≡ positive_part answer
+      → rest_new ≡ take count new ++ tail_new
+      → tail_old ≡ drop count new
+      → 0 < length tail_old
+      → count ≤ length new
+      → length new ≡ length old
+      → Inv size before after all_new tail_old tail_new
+  continues count tail_old tail_new above counts rest_is tail_is not_empty few same =
+      let (n, is) = positive answer above in
+      let part : positive_part answer ≡ suc n = ap positive_part is in
+      let left : length old - suc n ≡ length tail_old =
+        omega only (counts, part, few, same, ap length tail_is, length_dropped count new) in
+      let short : suc n < length old =
+        omega only (counts, part, few, same, not_empty, ap length tail_is, length_dropped count new) in
+      let counted : answer ≡ pos count = is ∙ ap pos (sym (counts ∙ part)) in
+      (inv.0 ++ [ it.call ], it.logged,
+        subst (Asked size (inv.0 ++ [ it.call ])) left
+          (one_more inv.0 (length old) it.call (length old - suc n) inv.2 it.asks
+            (ap (step (length old)) (it.is ∙ is) ∙ step_more (length old) n short)),
+        inv.3
+          ∙ ap (joined inv.0 ++◌) (rest_is ∙ ap (◌++ tail_new) (it.starts count counted).1)
+          ∙ sym (append_assoc (joined inv.0) (written it.call) tail_new)
+          ∙ ap (◌++ tail_new) (sym (joined_snoc inv.0 it.call)),
+        not_empty)
+
+  pub retries : answer ≡ neg_ℤ (pos 4) → length new ≡ length old → Inv size before after all_new new rest_new
+  retries is same =
+      (inv.0 ++ [ it.call ], it.logged,
+        subst (Asked size (inv.0 ++ [ it.call ])) (sym same)
+          (one_more inv.0 (length old) it.call (length old) inv.2 it.asks
+            (ap (step (length old)) (it.is ∙ is))),
+        inv.3
+          ∙ ap (◌++ rest_new)
+              (sym (joined_snoc inv.0 it.call ∙ ap (joined inv.0 ++◌) (written_nothing it.call 3 (it.is ∙ is))
+                ∙ append-nil (joined inv.0))),
+        omega only (inv.4, same))
+
+-- After each call, whatever it answers.
+pub asking : (size : ℕ) (before middle now : List Exchange) (all_new old rest_new : List ℕ)
+    → Inv size before middle all_new old rest_new
+    → (made : Appends (request "getrandom" [ length old, 0 ] []) middle now)
+    → Asking size before now
+asking size before middle now all_new old rest_new inv made =
+    (inv.0 ++ [ made.call ],
+      sym (append_assoc before inv.0 [ made.call ]) ∙ ap (◌++ [ made.call ]) inv.1 ∙ made.is_next,
+      step (length old) made.call.result,
+      (inv.0, length old, made.call, inv.2, refl, made.is_call.0, refl))

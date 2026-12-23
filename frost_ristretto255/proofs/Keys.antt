@@ -1,0 +1,84 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Key generation: the loops over identifiers and coefficients.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Keys ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next
+from Rattle.field.specs use plus, times
+from Rattle.frost_ristretto255.crate.needs use
+    keys-default_identifiers-loop-i-preserved-goal, keys-evaluate_polynomial-loop-j-init-goal,
+    keys-evaluate_polynomial-loop-j-preserved-goal, keys-repeats-loop-i-preserved-goal,
+    keys-repeats-returns-then-has-goal
+from Rattle.frost_ristretto255.specs use count_from, has, order, repeats
+from Rattle.frost_ristretto255.specs.Shamir use eval
+from native.List use drop, drop_of_length-le, get_elem?, length
+from std.Bool use Bool, false, true, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub repeats-step : (xs : List ℕ) (i x : ℕ) → get_elem? xs i ≡ some x
+    → repeats (drop i xs) ≡ (has x (drop (i + 1) xs) || repeats (drop (i + 1) xs))
+repeats-step xs i x found = rw (drop_next xs i found) refl
+
+pub count_from-next : (k n : ℕ) → count_from k (suc n) ≡ count_from k n ++ [ k + n ]
+count_from-next k zero = rw (the k) refl
+  where
+    the : (k : ℕ) → k + 0 ≡ k
+    the k = omega
+count_from-next k (suc n) =
+    let e : suc k + n ≡ k + suc n = omega in
+    ap (λ r. k ∷ r) (count_from-next (suc k) n ∙ ap (λ m. count_from (suc k) n ++ [ m ]) e)
+
+pub keys-repeats-returns-then-has {𝓁} : keys-repeats-returns-then-has-goal {𝓁}
+keys-repeats-returns-then-has known =
+    let ids = known.args.ids.now in
+    let i = known.loop-i.i in
+    let x = known.element-ids.value in
+    let rest : known.index.result.now ≡ drop (i + 1) ids = known.index.ensures.value in
+    let yes : has x (drop (i + 1) ids) ≡ true = rw (← rest, ← known.has.ensures.value) known.if-has.is in
+    sym (known.loop-i.invariant.1 ∙ repeats-step ids i x known.element-ids.is ∙ rw yes refl)
+
+pub keys-repeats-loop-i-preserved {𝓁} : keys-repeats-loop-i-preserved-goal {𝓁}
+keys-repeats-loop-i-preserved known =
+    let ids = known.args.ids.now in
+    let i = known.loop-i.i in
+    let x = known.element-ids.value in
+    let rest : known.index.result.now ≡ drop (i + 1) ids = known.index.ensures.value in
+    let no : has x (drop (i + 1) ids) ≡ false = rw (← rest, ← known.has.ensures.value) known.if-has.is in
+    let next : i + 1 ≡ known.i.result = sym known.i.is in
+    (omega (known.i.is, known.loop-i-test.is, known.len.ensures.value),
+      rw (← next) (known.loop-i.invariant.1 ∙ repeats-step ids i x known.element-ids.is ∙ rw no refl))
+
+pub keys-default_identifiers-loop-i-preserved {𝓁} : keys-default_identifiers-loop-i-preserved-goal {𝓁}
+keys-default_identifiers-loop-i-preserved known =
+    let i = known.loop-i.i in
+    let next : suc i ≡ known.i.result = omega (known.i.is) in
+    let one : 1 + i ≡ suc i = omega in
+    let grown : known.borrow-push.new ≡ count_from 1 (suc i) =
+      known.push.ensures.value ∙ rw (known.loop-i.invariant.1, known.from_u16_nonzero.ensures.value, ← next)
+        (sym (count_from-next 1 i ∙ ap (λ m. count_from 1 i ++ [ m ]) one)) in
+    (omega (known.i.is, known.loop-i-test.is), rw (← next) grown)
+
+pub keys-evaluate_polynomial-loop-j-init {𝓁} : keys-evaluate_polynomial-loop-j-init-goal {𝓁}
+unfolding times
+keys-evaluate_polynomial-loop-j-init known =
+    let cs = known.args.coefficients.now in
+    let empty : drop known.len-j.result cs ≡ [] = drop_of_length-le cs (omega (known.len-j.ensures.value)) in
+    (omega (known.requires, known.len-j.ensures.value), omega (known.len-j.ensures.value), known.to_scalar-x.ensures.value,
+      rw (empty, known.zero-value.ensures.value) (omega))
+
+pub keys-evaluate_polynomial-loop-j-preserved {𝓁} : keys-evaluate_polynomial-loop-j-preserved-goal {𝓁}
+keys-evaluate_polynomial-loop-j-preserved known =
+    let cs = known.args.coefficients.now in
+    let j = known.j.result in
+    let inv = known.loop-j.invariant in
+    let c = known.element-coefficients.value in
+    let back : j + 1 ≡ known.loop-j.j = omega (known.j.is, known.loop-j-test.is) in
+    let d : drop j cs ≡ c ∷ drop known.loop-j.j cs = rw (← back) (drop_next cs j known.element-coefficients.is) in
+    (omega (known.j.is, known.loop-j-test.is), omega (known.j.is, inv.1), inv.2,
+      known.mul-value.ensures.value ∙ rw (known.add.ensures.value, d, inv.3) refl)

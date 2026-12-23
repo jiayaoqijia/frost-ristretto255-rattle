@@ -1,0 +1,52 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The hashes of FROST(ristretto255, SHA-512), RFC 9591 section 6.2: SHA-512 of the context string, a tag and the
+//! message, and for H1, H2 and H3 the 64 bytes as a number modulo ℓ.
+
+use sha512::SHA512;
+
+use crate::scalar::Scalar;
+
+const CONTEXT: &[u8] = b"FROST-RISTRETTO255-SHA512-v1";
+
+/// SHA-512 of the context string, the tag and the message
+fn hash(tag: &[u8], m: &[u8]) -> [u8; 64]
+    ensures { result ≡ specs.hash tag.now m.now }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(CONTEXT);
+    input.extend_from_bytes(tag);
+    input.extend_from_bytes(m);
+    SHA512(&input)
+}
+
+pub fn h1(m: &[u8]) -> Scalar
+    ensures { result ≡ specs.H1 m.now }
+{
+    Scalar::from_wide(&hash(b"rho", m))
+}
+
+pub fn h2(m: &[u8]) -> Scalar
+    ensures { result ≡ specs.H2 m.now }
+{
+    Scalar::from_wide(&hash(b"chal", m))
+}
+
+pub fn h3(m: &[u8]) -> Scalar
+    ensures { result ≡ specs.H3 m.now }
+{
+    Scalar::from_wide(&hash(b"nonce", m))
+}
+
+pub fn h4(m: &[u8]) -> [u8; 64]
+    ensures { result ≡ specs.H4 m.now }
+{
+    hash(b"msg", m)
+}
+
+pub fn h5(m: &[u8]) -> [u8; 64]
+    ensures { result ≡ specs.H5 m.now }
+{
+    hash(b"com", m)
+}

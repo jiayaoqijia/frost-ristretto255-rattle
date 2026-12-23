@@ -1,0 +1,391 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! What signers and the coordinator share (RFC 9591 sections 4 and 5.3): the signing package, binding factors, the
+//! group commitment, Lagrange coefficients, the challenge, signatures and their aggregation. All values here are
+//! public, and the functions may branch on them.
+
+use std::marker::Model;
+
+use crate::element::Element;
+use crate::{Culprits, Error};
+use crate::hash::{h1, h2, h4, h5};
+use crate::identifier::Identifier;
+use crate::keys::{PublicKeyPackage, VerifyingKey};
+use crate::map::{contains, from_pairs, get};
+use crate::round1::SigningCommitments;
+use crate::round2::SignatureShare;
+use crate::scalar::{Scalar, order_field};
+
+ghost { from Rattle.ristretto.specs.Lemmas.Curve use Spot };
+
+/// The commitments of the signers, in the order of their identifiers, and the message
+#[derive(Drop)]
+pub struct SigningPackage {
+    commitments: Vec<(Identifier, SigningCommitments)>,
+    message: Vec<u8>,
+}
+
+impl Model for SigningPackage {
+    ghost Value = { specs.Package };
+    ghost SigningPackage = { λ commitments message. record { commitments = commitments; message = message } };
+}
+
+impl SigningPackage {
+    /// The package of these commitments, inserted one after the other as into a `BTreeMap`
+    pub fn new(commitments: &[(Identifier, SigningCommitments)], message: &[u8]) -> SigningPackage
+        ensures { result ≡ record { commitments = specs.from_list [] commitments.now; message = message.now } }
+    {
+        let mut copy = Vec::new();
+        copy.extend_from_bytes(message);
+        SigningPackage { commitments: from_pairs(commitments), message: copy }
+    }
+
+    pub fn signing_commitments(&self) -> &[(Identifier, SigningCommitments)]
+        ensures { result.now ≡ self.now.commitments }
+    {
+        &self.commitments
+    }
+
+    pub fn message(&self) -> &[u8]
+        ensures { result.now ≡ self.now.message }
+    {
+        &self.message
+    }
+}
+
+/// `encode_group_commitment_list`, which refuses a commitment that is the identity
+fn encode_group_commitments(commitments: &[(Identifier, SigningCommitments)]) -> Result<Vec<u8>, Error>
+    ensures {
+        result ≡ cond (specs.has_identity commitments.now) (Err specs.identity_error)
+          (Ok (specs.commitments_bytes commitments.now))
+    }
+{
+    let mut bytes = Vec::new();
+    for (id, c) in commitments {
+        let hiding = match c.hiding().serialize() {
+            Ok(b) => b,
+            Err(e) => return Err(e),
+        };
+        let binding = match c.binding().serialize() {
+            Ok(b) => b,
+            Err(e) => return Err(e),
+        };
+        bytes.extend_from_bytes(&id.serialize());
+        bytes.extend_from_bytes(&hiding);
+        bytes.extend_from_bytes(&binding);
+    }
+    Ok(bytes)
+}
+
+/// What every binding factor starts with: the group key, H4 of the message and H5 of the commitments
+pub fn binding_prefix(vk: &VerifyingKey, message: &[u8], commitments: &[(Identifier, SigningCommitments)])
+    -> Result<Vec<u8>, Error>
+    ensures {
+        result ≡ elim (specs.binding_error vk.now commitments.now) [
+          | Some e ↦ Err e
+          | None ↦ Ok (specs.binding_prefix vk.now message.now commitments.now)
+        ]
+    }
+{
+    let key = match vk.serialize() {
+        Ok(b) => b,
+        Err(e) => return Err(e),
+    };
+    let encoded = match encode_group_commitments(commitments) {
+        Ok(b) => b,
+        Err(e) => return Err(e),
+    };
+    let mut prefix = Vec::new();
+    prefix.extend_from_bytes(&key);
+    prefix.extend_from_bytes(&h4(message));
+    prefix.extend_from_bytes(&h5(&encoded));
+    Ok(prefix)
+}
+
+/// The binding factor of one signer: H1 of the prefix and its identifier
+pub fn binding_factor(prefix: &[u8], id: Identifier) -> Scalar
+    ensures { result ≡ specs.binding_factor prefix.now id }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(prefix);
+    input.extend_from_bytes(&id.serialize());
+    h1(&input)
+}
+
+/// `compute_group_commitment`
+pub fn group_commitment(prefix: &[u8], commitments: &[(Identifier, SigningCommitments)]) -> Result<Element, Error>
+    ensures {
+        result ≡ cond (specs.has_identity commitments.now) (Err types.Error.IdentityCommitment)
+          (Ok (specs.group_commitment prefix.now commitments.now))
+    }
+{
+    let mut hidings = Element::identity();
+    let mut bindings = Element::identity();
+    for (id, c) in commitments {
+        if c.binding().is_identity() || c.hiding().is_identity() {
+            return Err(Error::IdentityCommitment);
+        }
+        hidings = hidings.add(c.hiding());
+        bindings = bindings.add(c.binding().times_vartime(binding_factor(prefix, *id)));
+    }
+    Ok(hidings.add(bindings))
+}
+
+/// `derive_interpolating_value`: the Lagrange coefficient of x for the identifiers of the commitments, at 0
+pub fn lagrange(commitments: &[(Identifier, SigningCommitments)], x: Identifier) -> Result<Scalar, Error>
+    ensures {
+        result ≡ elim (specs.lagrange_error (specs.keys commitments.now) x) [
+          | Some e ↦ Err e
+          | None ↦ Ok (specs.lagrange (specs.keys commitments.now) x)
+        ]
+    }
+{
+    if commitments.len() == 0 {
+        return Err(Error::IncorrectNumberOfIdentifiers);
+    }
+    let f = order_field();
+    let xi = f.element(x.to_scalar().word());
+    let mut num = f.one();
+    let mut den = f.one();
+    let mut found = false;
+    for (xj, _) in commitments {
+        if xj.equals(&x) {
+            found = true;
+        } else {
+            let j = f.element(xj.to_scalar().word());
+            num = f.mul(num, j);
+            den = f.mul(den, f.sub(j, xi));
+        }
+    }
+    if !found {
+        return Err(Error::UnknownIdentifier);
+    }
+    if f.is_zero(den) {
+        return Err(Error::DuplicatedIdentifier);
+    }
+    Ok(Scalar::from_field(&f, f.mul(num, f.invert(den))))
+}
+
+/// The challenge: H2 of the group commitment, the group key and the message
+pub fn challenge(r: &Element, vk: &VerifyingKey, message: &[u8]) -> Result<Scalar, Error>
+    ensures {
+        result ≡ elim (specs.challenge_error r.now vk.now) [
+          | Some e ↦ Err e
+          | None ↦ Ok (specs.challenge r.now vk.now message.now)
+        ]
+    }
+{
+    let r_bytes = match r.serialize() {
+        Ok(b) => b,
+        Err(e) => return Err(e),
+    };
+    let key = match vk.serialize() {
+        Ok(b) => b,
+        Err(e) => return Err(e),
+    };
+    let mut input = Vec::new();
+    input.extend_from_bytes(&r_bytes);
+    input.extend_from_bytes(&key);
+    input.extend_from_bytes(message);
+    Ok(h2(&input))
+}
+
+/// What one signer adds to the group commitment: its hiding commitment plus its binding factor times its binding
+/// commitment
+pub fn commitment_share(prefix: &[u8], id: Identifier, c: &SigningCommitments) -> Element
+    ensures { result ≡ specs.commitment_share prefix.now id c.now }
+{
+    c.hiding().add(c.binding().times_vartime(binding_factor(prefix, id)))
+}
+
+/// The check of one signature share: the base point times it is R_i plus the verifying share times c and λ.
+pub fn share_holds(z: Scalar, ri: &Element, vs: &Element, c: Scalar, lambda: Scalar) -> bool
+    ensures { result ≡ specs.share_holds z ri.now vs.now c lambda }
+{
+    Element::base_times(z).equals(&ri.add(vs.times_vartime(c).times_vartime(lambda)))
+}
+
+/// A Schnorr signature: the commitment R and the scalar z
+#[derive(Clone, Copy)]
+pub struct Signature {
+    r: Element,
+    z: Scalar,
+}
+
+impl Model for Signature {
+    ghost Value = { specs.Signature };
+    ghost Signature = { λ r z. record { R = r; z = z } };
+}
+
+impl Signature {
+    pub fn new(r: Element, z: Scalar) -> Signature
+        ensures { result ≡ record { R = r; z = z } }
+    {
+        Signature { r, z }
+    }
+
+    pub fn r(&self) -> Element
+        ensures { result ≡ self.now.R }
+    {
+        self.r
+    }
+
+    pub fn z(&self) -> Scalar
+        ensures { result ≡ self.now.z }
+    {
+        self.z
+    }
+}
+
+impl VerifyingKey {
+    /// `VerifyingKey::verify`: zB - cA - R is the identity, for the challenge c of R, the key A and the message.
+    pub fn verify(&self, message: &[u8], signature: &Signature) -> Result<(), Error>
+        ensures { result ≡ specs.verify self.now message.now signature.now }
+    {
+        let c = match challenge(&signature.r, self, message) {
+            Ok(c) => c,
+            Err(e) => return Err(e),
+        };
+        let zb = Element::base_times(signature.z);
+        let ca = self.to_element().times_vartime(c);
+        let check = zb.add(ca.negate()).add(signature.r.negate());
+        if check.is_identity() { Ok(()) } else { Err(Error::InvalidSignature) }
+    }
+}
+
+/// The sum of the shares, from the first on
+fn sum_shares(shares: &[(Identifier, SignatureShare)]) -> Scalar
+    ensures { result ≡ specs.sum_shares shares.now 0 }
+{
+    let mut z = Scalar::zero();
+    for (_, share) in shares {
+        z = z.add(*share);
+    }
+    z
+}
+
+/// Whether each signer of the package has a share and a verifying share
+fn all_known(
+    commitments: &[(Identifier, SigningCommitments)],
+    shares: &[(Identifier, SignatureShare)],
+    verifying_shares: &[(Identifier, Element)],
+) -> bool
+    ensures { result ≡ specs.all_known commitments.now shares.now verifying_shares.now }
+{
+    for (id, _) in commitments {
+        if !(contains(shares, *id) && contains(verifying_shares, *id)) {
+            return false;
+        }
+    }
+    true
+}
+
+/// `detect_cheater` after the challenge: the first share that fails its check
+fn cheater(
+    pkg: &SigningPackage,
+    public: &PublicKeyPackage,
+    prefix: &[u8],
+    c: Scalar,
+    shares: &[(Identifier, SignatureShare)],
+) -> Error
+    ensures {
+        result ≡ specs.cheater pkg.now public.now prefix.now
+          (specs.group_commitment prefix.now pkg.now.commitments) c shares.now
+    }
+{
+    for (id, z) in shares {
+        let Some(vs) = get(public.verifying_shares(), *id) else {
+            return Error::UnknownIdentifier;
+        };
+        let lambda = match lagrange(&pkg.commitments, *id) {
+            Ok(l) => l,
+            Err(e) => return e,
+        };
+        let Some(com) = get(&pkg.commitments, *id) else {
+            return Error::UnknownIdentifier;
+        };
+        if !share_holds(*z, &commitment_share(prefix, *id, &com), &vs, c, lambda) {
+            return Error::InvalidSignatureShare { culprits: Culprits::one(*id) };
+        }
+    }
+    Error::InvalidSignature
+}
+
+/// `aggregate`, which looks for the first cheater when the signature fails. The shares are inserted one after the
+/// other into a map, as into a `BTreeMap`.
+pub fn aggregate(
+    pkg: &SigningPackage,
+    signature_shares: &[(Identifier, SignatureShare)],
+    public: &PublicKeyPackage,
+) -> Result<Signature, Error>
+    ensures { result ≡ specs.aggregate pkg.now (specs.from_list [] signature_shares.now) public.now }
+{
+    let shares = from_pairs(signature_shares);
+    let commitments = &pkg.commitments;
+    if commitments.len() != shares.len() {
+        return Err(Error::UnknownIdentifier);
+    }
+    if let Some(min) = public.min_signers() {
+        if shares.len() < min as usize {
+            return Err(Error::IncorrectNumberOfShares);
+        }
+    }
+    if !all_known(commitments, &shares, public.verifying_shares()) {
+        return Err(Error::UnknownIdentifier);
+    }
+    let vk = public.verifying_key();
+    let prefix = match binding_prefix(&vk, &pkg.message, commitments) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    let r = match group_commitment(&prefix, commitments) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+    let signature = Signature { r, z: sum_shares(&shares) };
+    if vk.verify(&pkg.message, &signature).is_ok() {
+        return Ok(signature);
+    }
+    match challenge(&r, &vk, &pkg.message) {
+        Ok(c) => Err(cheater(pkg, public, &prefix, c, &shares)),
+        Err(e) => Err(e),
+    }
+}
+
+/// `verify_signature_share`: the check of one share, outside of `aggregate`
+pub fn verify_signature_share(
+    id: Identifier,
+    verifying_share: &Element,
+    share: SignatureShare,
+    pkg: &SigningPackage,
+    vk: &VerifyingKey,
+) -> Result<(), Error>
+    ensures { result ≡ specs.verify_signature_share id share verifying_share.now vk.now pkg.now }
+{
+    let commitments = &pkg.commitments;
+    let prefix = match binding_prefix(vk, &pkg.message, commitments) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    let r = match group_commitment(&prefix, commitments) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+    let c = match challenge(&r, vk, &pkg.message) {
+        Ok(c) => c,
+        Err(e) => return Err(e),
+    };
+    let lambda = match lagrange(commitments, id) {
+        Ok(l) => l,
+        Err(e) => return Err(e),
+    };
+    let Some(com) = get(commitments, id) else {
+        return Err(Error::UnknownIdentifier);
+    };
+    if share_holds(share, &commitment_share(&prefix, id, &com), verifying_share, c, lambda) {
+        Ok(())
+    } else {
+        Err(Error::InvalidSignatureShare { culprits: Culprits::one(id) })
+    }
+}

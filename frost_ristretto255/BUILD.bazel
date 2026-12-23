@@ -1,0 +1,15 @@
+load("@rattle//bazel:rules.bzl", "rattle_library")
+
+rattle_library(
+    name = "frost_ristretto255",
+    const_eval = True,
+    visibility = ["//visibility:public"],
+    deps = [
+        "//field",
+        "//getrandom",
+        "//ristretto",
+        "//sha512",
+        "//word",
+        "@rattle//library/std",
+    ],
+)

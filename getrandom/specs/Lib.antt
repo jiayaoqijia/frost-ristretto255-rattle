@@ -1,0 +1,131 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What `fill`, `u32` and `u64` do, said over the list of system calls that they make. It follows the backend
+-- `linux_raw` of the Rust crate `getrandom`. Nothing here says that a byte is random: a call's answer is
+-- whatever the kernel gave.
+
+pub mod Lemmas
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from native.List use get_or, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.getrandom.types use error-Error as Error
+pub from Rattle.std.specs.System.Io use Exchange, Own
+from Rattle.std.specs.System.Linux use request
+
+-- ---- Errors
+
+-- A code below 0 is minus an error number of the kernel. The crate's own errors start at 65536, and a
+-- caller's at 131072.
+abbrev pub UNSUPPORTED : Error
+UNSUPPORTED = record { field-0 = pos 65536 }
+
+abbrev pub ERRNO_NOT_POSITIVE : Error
+ERRNO_NOT_POSITIVE = record { field-0 = pos 65537 }
+
+abbrev pub UNEXPECTED : Error
+UNEXPECTED = record { field-0 = pos 65538 }
+
+abbrev pub custom : ℕ → Error
+custom n = record { field-0 = pos (131072 + n) }
+
+abbrev pub from_neg_error_code : ℤ → Error
+from_neg_error_code (pos _) = UNEXPECTED
+from_neg_error_code (negsuc k) = record { field-0 = negsuc k }
+
+-- The error for an answer `negsuc k`, which is -(k + 1). It keeps the answer if that fits in 32 bits.
+abbrev pub error_of : ℤ → Error
+error_of (pos _) = UNEXPECTED
+error_of (negsuc k) = cond (ltb k 2147483648) (record { field-0 = negsuc k }) UNEXPECTED
+
+-- The kernel's error number, which is positive. Only -2147483648 has none.
+abbrev pub raw_os_error : Error → Option ℤ
+raw_os_error error =
+    elim error.field-0 [ pos _ ↦ None | negsuc k ↦ cond (eqb k 2147483647) None (Some (pos (suc k))) ]
+
+-- ---- One call
+
+-- What follows an answer, when `left` bytes were asked for.
+pub data Step : Type 0 where
+  more : (left : ℕ) → Step  -- another call, for this many bytes
+  filled : Step  -- `Ok`
+  failed : Error → Step  -- `Err`
+
+-- No bytes, or more than were asked for, should never happen. Fewer is a short read, and -4 is `EINTR`, an
+-- interrupted call. Any other negative answer is an error.
+abbrev pub step : (left : ℕ) (answer : ℤ) → Step
+step left (pos zero) = failed UNEXPECTED
+step left (pos (suc n)) =
+    cond (ltb left (suc n)) (failed UNEXPECTED) (cond (eqb (suc n) left) filled (more (left - suc n)))
+step left (negsuc k) = cond (eqb k 3) (more left) (failed (error_of (negsuc k)))
+
+-- The call asks for `left` bytes, with no flags.
+abbrev pub Asks : (left : ℕ) → Exchange → Type 0
+Asks left call = call.request ≡ request "getrandom" [ left, 0 ] []
+
+-- The bytes that a call counts: the first `count` of those that the kernel wrote.
+abbrev pub written : Exchange → List ℕ
+written call = elim call.result [ pos count ↦ take count (get_or call.received 0 []) | negsuc _ ↦ [] ]
+
+-- ---- All the calls
+
+abbrev pub joined : List Exchange → List ℕ
+joined [] = []
+joined (call ∷ rest) = written call ++ joined rest
+
+-- For a buffer of `size` bytes: each call asked for all that was then left, and each answer was a short read
+-- or an interruption. `left` bytes are still to come.
+pub data Asked (size : ℕ) : (calls : List Exchange) (left : ℕ) → Type 0 where
+  none_yet : Asked size [] size
+  one_more : (calls : List Exchange) (left : ℕ) (call : Exchange) (next : ℕ)
+      → Asked size calls left
+      → Asks left call
+      → step left call.result ≡ more next
+      → Asked size (calls ++ [ call ]) next
+
+-- The same, and then one last call, whose answer is `end`.
+abbrev pub Ends : (size : ℕ) (calls : List Exchange) (end : Step) → Type 0
+Ends size calls end =
+    (earlier : List Exchange) × (left : ℕ) × (last : Exchange) × Asked size earlier left
+    × (earlier ++ [ last ] ≡ calls) × Asks left last × (step left last.result ≡ end)
+
+-- For `always io`: what holds after each call. The function has made only such calls since `before`.
+abbrev pub Asking : (size : ℕ) (before now : List Exchange) → Type 0
+Asking size before now =
+    (calls : List Exchange) × (before ++ calls ≡ now) × (end : Step) × Ends size calls end
+
+-- ---- The functions
+
+-- `fill`. An empty buffer makes no call. Otherwise `Ok` comes only after a call that filled the rest, and
+-- then the buffer is, byte for byte, what the calls counted.
+abbrev pub Fills : (before after : List Exchange) (old new : List ℕ) (result : Result ⊤ Error) → Type 0
+Fills before after old new result =
+    (calls : List Exchange) × (before ++ calls ≡ after)
+    × elim result [
+      | Ok _ ↦
+          (length old ≡ 0 → calls ≡ []) × (0 < length old → Ends (length old) calls filled)
+          × (new ≡ joined calls)
+      | Err error ↦ (0 < length old) × Ends (length old) calls (failed error)
+    ]
+
+-- The first byte counts least.
+abbrev pub little_endian : List ℕ → ℕ
+little_endian [] = 0
+little_endian (byte ∷ rest) = byte + 256 * little_endian rest
+
+-- `u32` with a size of 4, and `u64` with 8.
+abbrev pub Gives : (size : ℕ) (before after : List Exchange) (result : Result ℕ Error) → Type 0
+Gives size before after result =
+    (calls : List Exchange) × (before ++ calls ≡ after)
+    × elim result [
+      | Ok value ↦
+          Ends size calls filled × (length (joined calls) ≡ size) × (value ≡ little_endian (joined calls))
+      | Err error ↦ Ends size calls (failed error)
+    ]

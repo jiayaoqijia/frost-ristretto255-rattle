@@ -1,0 +1,50 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Round two (RFC 9591 section 5.2): each signer checks the pkg, and gives its share of the signature.
+
+use crate::Error;
+use crate::keys::KeyPackage;
+use crate::map::get;
+use crate::round1::SigningNonces;
+use crate::scalar::Scalar;
+use crate::signing::{SigningPackage, binding_factor, binding_prefix, challenge, group_commitment, lagrange};
+
+/// A signer's share of the signature
+pub type SignatureShare = Scalar;
+
+/// `round2::sign`. The nonces are taken by value, so that they serve one signature only. The secret values, the
+/// nonces and the signing share, only go through additions and multiplications of scalars, which have no branch.
+pub fn sign(pkg: &SigningPackage, nonces: SigningNonces, key: &KeyPackage) -> Result<SignatureShare, Error>
+    ensures { result ≡ specs.sign pkg.now nonces key.now }
+{
+    let commitments = pkg.signing_commitments();
+    if commitments.len() < key.min_signers() as usize {
+        return Err(Error::IncorrectNumberOfCommitments);
+    }
+    let Some(commitment) = get(commitments, key.identifier()) else {
+        return Err(Error::MissingCommitment);
+    };
+    if !nonces.commitments().equals(&commitment) {
+        return Err(Error::IncorrectCommitment);
+    }
+    let vk = key.verifying_key();
+    let prefix = match binding_prefix(&vk, pkg.message(), commitments) {
+        Ok(p) => p,
+        Err(e) => return Err(e),
+    };
+    let rho = binding_factor(&prefix, key.identifier());
+    let r = match group_commitment(&prefix, commitments) {
+        Ok(r) => r,
+        Err(e) => return Err(e),
+    };
+    let lambda = match lagrange(commitments, key.identifier()) {
+        Ok(l) => l,
+        Err(e) => return Err(e),
+    };
+    let c = match challenge(&r, &vk, pkg.message()) {
+        Ok(c) => c,
+        Err(e) => return Err(e),
+    };
+    Ok(nonces.hiding().add(nonces.binding().mul(rho)).add(lambda.mul(key.signing_share()).mul(c)))
+}

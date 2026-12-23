@@ -1,0 +1,224 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Signing: each check of `round2::sign` in the order of frost-core.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Signing ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.frost_ristretto255.crate.needs use
+    round2-sign-returns-goal, round2-sign-returns-in-Err-3-goal, round2-sign-returns-in-Err-4-goal,
+    round2-sign-returns-in-Err-goal, signing-lagrange-returns-goal
+from Rattle.frost_ristretto255.specs use denominator, has, numerator, order, others
+from Rattle.frost_ristretto255.specs.Shamir use differences, product
+from Rattle.field.specs use over, times, value
+from native.Bool use eqb
+from native.Nat use mul-mod-mod
+from std.List use List, [], ◌∷◌
+from Rattle.frost_ristretto255.specs use
+    Error, Key, Nonces, Package, binding_error, binding_factor, binding_prefix, challenge, challenge_error,
+    group_commitment, group_commitment_error, has_identity, keys, lagrange, lagrange_error, lookup, same_commitments,
+    share_of, sign, signed
+from RattleGenerated.Prelude use Err, Ok, Result, cond, ltb
+from native.List use length
+from std.Bool use Bool, false, true
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A E : Type 0} where
+  -- What a result made from an optional error says about the error
+  pub err-of : (o : Option E) (a : A) (x : E) → elim o [ | some e ↦ Err e | none ↦ Ok a ] ≡ Err x → o ≡ some x
+  err-of (some e) a x h = ap some (cc h)
+  err-of none a x h = absurd (cc h)
+
+  pub ok-of : (o : Option E) (a y : A) → elim o [ | some e ↦ Err e | none ↦ Ok a ] ≡ Ok y → (o ≡ none) × (a ≡ y)
+  ok-of (some e) a y h = absurd (cc h)
+  ok-of none a y h = (refl, cc h)
+
+  pub cond-err : (b : Bool) (x e : E) (a : A) → cond b (Err e) (Ok a) ≡ Err x → b ≡ true
+  cond-err true x e a h = refl
+  cond-err false x e a h = absurd (cc h)
+
+  pub cond-ok : (b : Bool) (e : E) (a y : A) → cond b (Err e) (Ok a) ≡ Ok y → (b ≡ false) × (a ≡ y)
+  cond-ok true e a y h = absurd (cc h)
+  cond-ok false e a y h = (refl, cc h)
+
+-- Past the checks of the commitments, `sign` is `signed`.
+pub sign-checked : (pkg : Package) (n : Nonces) (k : Key) (c : _) → ltb (length pkg.commitments) k.min_signers ≡ false
+    → lookup k.identifier pkg.commitments ≡ some c → same_commitments n.commitments c ≡ true → sign pkg n k ≡ signed pkg n k
+sign-checked pkg n k c few look same = rw (few, look, same) refl
+
+-- The errors of `signed`, in order, and its value
+pub signed-binding : (pkg : Package) (n : Nonces) (k : Key) (x : Error)
+    → binding_error k.verifying_key pkg.commitments ≡ some x → signed pkg n k ≡ Err x
+signed-binding pkg n k x be = rw be refl
+
+pub signed-lagrange : (pkg : Package) (n : Nonces) (k : Key) (x : Error)
+    → binding_error k.verifying_key pkg.commitments ≡ none → has_identity pkg.commitments ≡ false
+    → lagrange_error (keys pkg.commitments) k.identifier ≡ some x → signed pkg n k ≡ Err x
+signed-lagrange pkg n k x be hi le = rw (be, hi, le) refl
+
+pub signed-challenge : (pkg : Package) (n : Nonces) (k : Key) (x : Error)
+    → binding_error k.verifying_key pkg.commitments ≡ none → has_identity pkg.commitments ≡ false
+    → lagrange_error (keys pkg.commitments) k.identifier ≡ none
+    → challenge_error (group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments)
+        k.verifying_key ≡ some x
+    → signed pkg n k ≡ Err x
+signed-challenge pkg n k x be hi le ce = rw (be, hi, le, ce) refl
+
+pub signed-ok : (pkg : Package) (n : Nonces) (k : Key)
+    → binding_error k.verifying_key pkg.commitments ≡ none → has_identity pkg.commitments ≡ false
+    → lagrange_error (keys pkg.commitments) k.identifier ≡ none
+    → challenge_error (group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments)
+        k.verifying_key ≡ none
+    → let prefix = binding_prefix k.verifying_key pkg.message pkg.commitments in
+      let R = group_commitment prefix pkg.commitments in
+      signed pkg n k ≡ Ok (share_of n.hiding n.binding (binding_factor prefix k.identifier)
+        (lagrange (keys pkg.commitments) k.identifier) k.signing_share (challenge R k.verifying_key pkg.message))
+signed-ok pkg n k be hi le ce = rw (be, hi, le, ce) refl
+
+pub round2-sign-returns-in-Err {𝓁} : round2-sign-returns-in-Err-goal {𝓁}
+round2-sign-returns-in-Err known =
+    let pkg = known.args.pkg.now in
+    let k = known.args.key.now in
+    let n = known.args.nonces in
+    let c = known.in-Some.field-0 in
+    let csE = known.signing_commitments-commitments.ensures.value in
+    let few : ltb (length pkg.commitments) k.min_signers ≡ false =
+      grind (known.if-len-min_signers.is, known.len.ensures.value, csE, known.min_signers.ensures.value) in
+    let look : lookup k.identifier pkg.commitments ≡ some c =
+      rw (← known.identifier.ensures.value, ← csE) (sym known.get-commitment.ensures.value ∙ known.in-Some.is) in
+    let same : same_commitments n.commitments c ≡ true =
+      rw (← known.commitments.ensures.value) (sym known.equals.ensures.value ∙ known.if-not-equals.is) in
+    let be : binding_error k.verifying_key pkg.commitments ≡ some known.in-Err.field-0 =
+      rw (← known.verifying_key-vk.ensures.value, ← csE)
+        (err-of _ _ _ (sym known.binding_prefix.ensures.value ∙ known.in-Err.is)) in
+    sym (sign-checked pkg n k c few look same ∙ signed-binding pkg n k _ be)
+
+pub round2-sign-returns-in-Err-3 {𝓁} : round2-sign-returns-in-Err-3-goal {𝓁}
+round2-sign-returns-in-Err-3 known =
+    let pkg = known.args.pkg.now in
+    let k = known.args.key.now in
+    let n = known.args.nonces in
+    let c = known.in-Some.field-0 in
+    let csE = known.signing_commitments-commitments.ensures.value in
+    let few : ltb (length pkg.commitments) k.min_signers ≡ false =
+      grind (known.if-len-min_signers.is, known.len.ensures.value, csE, known.min_signers.ensures.value) in
+    let look : lookup k.identifier pkg.commitments ≡ some c =
+      rw (← known.identifier.ensures.value, ← csE) (sym known.get-commitment.ensures.value ∙ known.in-Some.is) in
+    let same : same_commitments n.commitments c ≡ true =
+      rw (← known.commitments.ensures.value) (sym known.equals.ensures.value ∙ known.if-not-equals.is) in
+    let bo = ok-of _ _ _ (sym known.binding_prefix.ensures.value ∙ known.in-Ok.is) in
+    let be : binding_error k.verifying_key pkg.commitments ≡ none = rw (← known.verifying_key-vk.ensures.value, ← csE) bo.0 in
+    let go = cond-ok _ _ _ _ (sym known.group_commitment.ensures.value ∙ known.in-Ok-group_commitment.is) in
+    let hi : has_identity pkg.commitments ≡ false = rw (← csE) go.0 in
+    let le : lagrange_error (keys pkg.commitments) k.identifier ≡ some known.in-Err-lagrange.field-0 =
+      rw (← known.identifier-3.ensures.value, ← csE) (err-of _ _ _ (sym known.lagrange.ensures.value ∙ known.in-Err-lagrange.is)) in
+    sym (sign-checked pkg n k c few look same ∙ signed-lagrange pkg n k _ be hi le)
+
+pub round2-sign-returns-in-Err-4 {𝓁} : round2-sign-returns-in-Err-4-goal {𝓁}
+round2-sign-returns-in-Err-4 known =
+    let pkg = known.args.pkg.now in
+    let k = known.args.key.now in
+    let n = known.args.nonces in
+    let c = known.in-Some.field-0 in
+    let csE = known.signing_commitments-commitments.ensures.value in
+    let few : ltb (length pkg.commitments) k.min_signers ≡ false =
+      grind (known.if-len-min_signers.is, known.len.ensures.value, csE, known.min_signers.ensures.value) in
+    let look : lookup k.identifier pkg.commitments ≡ some c =
+      rw (← known.identifier.ensures.value, ← csE) (sym known.get-commitment.ensures.value ∙ known.in-Some.is) in
+    let same : same_commitments n.commitments c ≡ true =
+      rw (← known.commitments.ensures.value) (sym known.equals.ensures.value ∙ known.if-not-equals.is) in
+    let bo = ok-of _ _ _ (sym known.binding_prefix.ensures.value ∙ known.in-Ok.is) in
+    let be : binding_error k.verifying_key pkg.commitments ≡ none = rw (← known.verifying_key-vk.ensures.value, ← csE) bo.0 in
+    let go = cond-ok _ _ _ _ (sym known.group_commitment.ensures.value ∙ known.in-Ok-group_commitment.is) in
+    let hi : has_identity pkg.commitments ≡ false = rw (← csE) go.0 in
+    let vkE = known.verifying_key-vk.ensures.value in
+    let pre : known.deref-2.result.now ≡ binding_prefix k.verifying_key pkg.message pkg.commitments =
+      rw (← vkE, ← csE, ← known.message.ensures.value) (known.deref-2.ensures.value ∙ sym bo.1) in
+    let R = group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments in
+    let RE : known.in-Ok-group_commitment.field-0 ≡ R = sym go.1 ∙ rw (pre, csE) refl in
+    let lo = ok-of _ _ _ (sym known.lagrange.ensures.value ∙ known.in-Ok-lagrange.is) in
+    let le : lagrange_error (keys pkg.commitments) k.identifier ≡ none = rw (← known.identifier-3.ensures.value, ← csE) lo.0 in
+    let ce : challenge_error R k.verifying_key ≡ some known.in-Err-challenge.field-0 =
+      rw (← RE, ← vkE) (err-of _ _ _ (sym known.challenge.ensures.value ∙ known.in-Err-challenge.is)) in
+    sym (sign-checked pkg n k c few look same ∙ signed-challenge pkg n k _ be hi le ce)
+
+pub round2-sign-returns {𝓁} : round2-sign-returns-goal {𝓁}
+round2-sign-returns known =
+    let pkg = known.args.pkg.now in
+    let k = known.args.key.now in
+    let n = known.args.nonces in
+    let c = known.in-Some.field-0 in
+    let csE = known.signing_commitments-commitments.ensures.value in
+    let few : ltb (length pkg.commitments) k.min_signers ≡ false =
+      grind (known.if-len-min_signers.is, known.len.ensures.value, csE, known.min_signers.ensures.value) in
+    let look : lookup k.identifier pkg.commitments ≡ some c =
+      rw (← known.identifier.ensures.value, ← csE) (sym known.get-commitment.ensures.value ∙ known.in-Some.is) in
+    let same : same_commitments n.commitments c ≡ true =
+      rw (← known.commitments.ensures.value) (sym known.equals.ensures.value ∙ known.if-not-equals.is) in
+    let bo = ok-of _ _ _ (sym known.binding_prefix.ensures.value ∙ known.in-Ok.is) in
+    let be : binding_error k.verifying_key pkg.commitments ≡ none = rw (← known.verifying_key-vk.ensures.value, ← csE) bo.0 in
+    let go = cond-ok _ _ _ _ (sym known.group_commitment.ensures.value ∙ known.in-Ok-group_commitment.is) in
+    let hi : has_identity pkg.commitments ≡ false = rw (← csE) go.0 in
+    let vkE = known.verifying_key-vk.ensures.value in
+    let pre : known.deref-2.result.now ≡ binding_prefix k.verifying_key pkg.message pkg.commitments =
+      rw (← vkE, ← csE, ← known.message.ensures.value) (known.deref-2.ensures.value ∙ sym bo.1) in
+    let R = group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments in
+    let RE : known.in-Ok-group_commitment.field-0 ≡ R = sym go.1 ∙ rw (pre, csE) refl in
+    let lo = ok-of _ _ _ (sym known.lagrange.ensures.value ∙ known.in-Ok-lagrange.is) in
+    let le : lagrange_error (keys pkg.commitments) k.identifier ≡ none = rw (← known.identifier-3.ensures.value, ← csE) lo.0 in
+    let co = ok-of _ _ _ (sym known.challenge.ensures.value ∙ known.in-Ok-challenge.is) in
+    let ce : challenge_error R k.verifying_key ≡ none = rw (← RE, ← vkE) co.0 in
+    let pre1 : known.deref.result.now ≡ binding_prefix k.verifying_key pkg.message pkg.commitments =
+      rw (← vkE, ← csE, ← known.message.ensures.value) (known.deref.ensures.value ∙ sym bo.1) in
+    let rho : known.binding_factor-rho.result ≡ binding_factor (binding_prefix k.verifying_key pkg.message pkg.commitments) k.identifier =
+      known.binding_factor-rho.ensures.value
+        ∙ rw (pre1, known.identifier-2.ensures.value) refl in
+    let lam : known.in-Ok-lagrange.field-0 ≡ lagrange (keys pkg.commitments) k.identifier =
+      sym lo.1 ∙ rw (known.identifier-3.ensures.value, csE) refl in
+    let ch : known.in-Ok-challenge.field-0 ≡ challenge R k.verifying_key pkg.message =
+      sym co.1 ∙ rw (RE, vkE, known.message-2.ensures.value) refl in
+    let z : known.add-2.result ≡ share_of n.hiding n.binding (binding_factor (binding_prefix k.verifying_key pkg.message pkg.commitments) k.identifier)
+        (lagrange (keys pkg.commitments) k.identifier) k.signing_share (challenge R k.verifying_key pkg.message) =
+      rw (known.add-2.ensures.value, known.add.ensures.value, known.mul.ensures.value, known.mul-3.ensures.value,
+        known.mul-2.ensures.value, known.hiding.ensures.value, known.binding.ensures.value, known.signing_share.ensures.value,
+        rho, lam, ch) refl in
+    sym (sign-checked pkg n k c few look same ∙ signed-ok pkg n k be hi le ce ∙ ap Ok (sym z))
+
+pub length-keys : {A : Type 0} (l : List (ℕ × A)) → length (keys l) ≡ length l
+length-keys [] = refl
+length-keys (e ∷ es) = ap suc (length-keys es)
+
+-- The Lagrange coefficient when the identifier is there and the denominator is not 0
+pub lagrange-ok : (all : List ℕ) (x n d : ℕ) → ¬ (length all ≡ 0) → has x all ≡ true → numerator all x ≡ n
+    → denominator all x ≡ d → eqb d 0 ≡ false
+    → elim (lagrange_error all x) [ | some e ↦ Err e | none ↦ Ok (lagrange all x) ] ≡ Ok (over order n d)
+lagrange-ok [] x n d full found ne de nz = absurd (full refl)
+lagrange-ok (y ∷ ys) x n d full found ne de nz =
+    let dz : eqb (denominator (y ∷ ys) x) 0 ≡ false = rw de nz in
+    rw (found, dz, ne, de) refl
+
+pub signing-lagrange-returns {𝓁} : signing-lagrange-returns-goal {𝓁}
+unfolding over times
+signing-lagrange-returns known =
+    let inv = known.loop-xj.invariant in
+    let f = known.order_field-f.result in
+    let fE : f ≡ order = known.order_field-f.ensures.value in
+    let gives = rw known.in-None.is at known.next.ensures.value in
+    let empty : known.loop-xj.xj-iterator ≡ [] = gives.lower.0 in
+    let all = keys known.args.commitments.now in
+    let x = known.args.x in
+    let N = value order known.loop-xj.num in
+    let D = value order known.loop-xj.den in
+    let ne : numerator all x ≡ N = rw empty at inv.5 in
+    let de : denominator all x ≡ D = rw empty at inv.6 in
+    let found : has x all ≡ true = rw (empty, known.if-not-found.is) at inv.7 in
+    let nz : eqb D 0 ≡ false = rw (← fE) (sym known.is_zero.ensures.value ∙ known.if-is_zero.is) in
+    let full : ¬ (length all ≡ 0) = λ z. known.if-len-eq0.is (known.len.ensures.value ∙ sym (length-keys _) ∙ z) in
+    let r : known.from_field.result ≡ over order N D =
+      let mulE = rw fE at known.mul.ensures.value in
+      let invE = rw fE at known.invert.ensures.value in
+      known.from_field.ensures.value ∙ mulE ∙ rw invE (mul-mod-mod N (D ^ (order - 2)) order) in
+    sym (lagrange-ok all x N D full found ne de nz ∙ ap Ok (sym r))

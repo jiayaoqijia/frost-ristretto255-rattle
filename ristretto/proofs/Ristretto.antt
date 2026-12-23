@@ -1,0 +1,74 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ristretto255: each step of the code is the step of the spec.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Ristretto ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ristretto.crate.needs use
+    ristretto-encode-returns-goal, ristretto-encode_affine-returns-goal, ristretto-odd_bit-returns-goal, ristretto-same_bits-returns-goal,
+    ristretto-sqrt_ratio-returns-goal
+from Rattle.ristretto.crate.proofs.Bytes use alike, differences, no_differences, same_answers
+from Rattle.ristretto.crate.proofs.Powers use root_of_minus_1
+from Rattle.ristretto.specs use p, power
+from Rattle.ristretto.specs.Limbs use words
+from Rattle.ristretto.specs.Ristretto use invsqrt_a_minus_d, odd, same_bit, sqrt_m1
+from native.Bits use bit_and-one, test_bit-zero
+from native.Bool use eqb, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true
+from Rattle.ristretto.specs use affine
+from Rattle.ristretto.specs.Lemmas.Multiples use divided
+from Rattle.ristretto.specs.Ristretto use ristretto_encode
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub invsqrt_a_minus_d-is :
+    54469307008909316920995813868745141605393597292927456921205312896311721017578 ≡ invsqrt_a_minus_d
+invsqrt_a_minus_d-is = refl
+
+pub ristretto-odd_bit-returns {𝓁} : ristretto-odd_bit-returns-goal {𝓁}
+unfolding words
+ristretto-odd_bit-returns known =
+    let w = known.fields_of-value in
+    let whole : known.args.a ≡ words w.w0 w.w1 w.w2 w.w3 = sym known.number.ensures.value.0 ∙ w.is in
+    grind (whole, bit_and-one w.w0, test_bit-zero w.w0)
+
+pub ristretto-same_bits-returns {𝓁} : ristretto-same_bits-returns-goal {𝓁}
+unfolding words differences
+ristretto-same_bits-returns known =
+    let A = known.fields_of-a in
+    let B = known.fields_of-b in
+    let a = known.args.a in
+    let b = known.args.b in
+    let wa : a ≡ words A.w0 A.w1 A.w2 A.w3 = sym known.number.ensures.value.0 ∙ A.is in
+    let wb : b ≡ words B.w0 B.w1 B.w2 B.w3 = sym known.number-2.ensures.value.0 ∙ B.is in
+    let ra = known.ranges-fields_of-a in
+    let rb = known.ranges-fields_of-b in
+    let there = λ (s : eqb (differences A.w0 A.w1 A.w2 A.w3 B.w0 B.w1 B.w2 B.w3) 0 ≡ true).
+        (eqb-eq-true_iff a b).1 (wa ∙ no_differences A.w0 A.w1 A.w2 A.w3 B.w0 B.w1 B.w2 B.w3 s ∙ sym wb) in
+    let back = λ (e : eqb a b ≡ true).
+        let agree : words A.w0 A.w1 A.w2 A.w3 ≡ words B.w0 B.w1 B.w2 B.w3 = sym wa ∙ (eqb-eq-true_iff a b).0 e ∙ wb in
+        alike A.w0 A.w1 A.w2 A.w3 B.w0 B.w1 B.w2 B.w3 (omega only (agree, ra, rb)) (omega only (agree, ra, rb))
+          (omega only (agree, ra, rb)) (omega only (agree, ra, rb)) in
+    let bools : eqb (differences A.w0 A.w1 A.w2 A.w3 B.w0 B.w1 B.w2 B.w3) 0 ≡ eqb a b = same_answers _ _ there back in
+    rw bools grind_qf
+
+pub ristretto-sqrt_ratio-returns {𝓁} : ristretto-sqrt_ratio-returns-goal {𝓁}
+ristretto-sqrt_ratio-returns known =
+    let root = root_of_minus_1 in
+    grind_qf
+
+pub ristretto-encode-returns {𝓁} : ristretto-encode-returns-goal {𝓁}
+ristretto-encode-returns known =
+    let root = root_of_minus_1 in
+    let magic = invsqrt_a_minus_d-is in
+    grind_qf
+
+pub ristretto-encode_affine-returns {𝓁} : ristretto-encode_affine-returns-goal {𝓁}
+ristretto-encode_affine-returns known P a sh fine is =
+    let c = known.coordinates-x.ensures.value P sh in
+    let x : known.coordinates-x.result.0 ≡ a.x = c.0 ∙ divided P.X P.Z a.x fine.x_small is.there is.X_is in
+    let y : known.coordinates-x.result.1 ≡ a.y = c.1 ∙ divided P.Y P.Z a.y fine.y_small is.there is.Y_is in
+    let pt : known.at.result ≡ affine a.x a.y = known.at.ensures.value ∙ ap₂ affine x y in
+    (known.encode.ensures.value ∙ ap ristretto_encode pt, x, y)

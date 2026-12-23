@@ -1,0 +1,104 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Maps: `insert` walks past the smaller identifiers, then replaces or inserts.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Maps ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌+◌, ◌<◌, ◌≤◌
+from Rattle.core.specs.Lemmas.Unsafe.Elements use drop_next, take_next
+from Rattle.frost_ristretto255.crate.needs use map-insert-loop-i-preserved-goal, map-insert-returns-goal
+from Rattle.frost_ristretto255.specs use insert
+from native.Bool use eqb, ltb
+from native.List use drop, drop_of_length-le, get_elem?, length, set, set-eq-take-append-cons-drop, take
+from std.Bool use Bool, false, true
+from std.List use List, [], ◌++◌, ◌∷◌, append_assoc
+from std.Logic use inl, inr, ◌⊎◌
+from std.Option use some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+mod _ {A : Type 0} where
+  -- Past a smaller identifier
+  pub insert-skip : (k : ℕ) (v : A) (m : List (ℕ × A)) (i : ℕ) (e : ℕ × A) → get_elem? m i ≡ some e
+      → ltb e.0 k ≡ true → take i m ++ insert k v (drop i m) ≡ take (i + 1) m ++ insert k v (drop (i + 1) m)
+  insert-skip k v m i e found less =
+      let d = drop_next m i found in
+      let t = take_next m i found in
+      let step : insert k v (e ∷ drop (i + 1) m) ≡ e ∷ insert k v (drop (i + 1) m) = grind_qf (less) in
+      rw (d, step, t, append_assoc) refl
+
+  -- At an equal identifier: its pair is replaced.
+  pub insert-same : (k : ℕ) (v : A) (m : List (ℕ × A)) (i : ℕ) (e : ℕ × A) → get_elem? m i ≡ some e
+      → eqb k e.0 ≡ true → insert k v (drop i m) ≡ (k, v) ∷ drop (i + 1) m
+  insert-same k v m i e found same =
+      let d = drop_next m i found in
+      rw d (grind_qf (same))
+
+  -- Before a larger identifier
+  pub insert-before : (k : ℕ) (v : A) (m : List (ℕ × A)) (i : ℕ) (e : ℕ × A) → get_elem? m i ≡ some e
+      → ltb e.0 k ≡ false → eqb k e.0 ≡ false → insert k v (drop i m) ≡ (k, v) ∷ drop i m
+  insert-before k v m i e found less same =
+      let d = drop_next m i found in
+      rw d (grind_qf (less, same))
+
+  -- At the end
+  pub insert-end : (k : ℕ) (v : A) (m : List (ℕ × A)) (i : ℕ) → length m ≤ i
+      → insert k v (drop i m) ≡ (k, v) ∷ drop i m
+  insert-end k v m i past = rw (drop_of_length-le m past) refl
+
+pub map-insert-loop-i-preserved {𝓁} : map-insert-loop-i-preserved-goal {𝓁}
+map-insert-loop-i-preserved known before =
+    let m = before.args.map.old in
+    let i = before.loop-i.i in
+    let e = before.element-value.value in
+    let inv = before.loop-i.invariant in
+    let found : get_elem? m i ≡ some e =
+      subst (λ l. get_elem? l i ≡ some e) before.deref.ensures.value before.element-value.is in
+    let less : ltb e.0 before.args.id ≡ true = sym before.less.ensures.value ∙ before.if-less.is in
+    let next : i + 1 ≡ before.i.result = sym before.i.is in
+    (omega (before.i.is, before.if-i-len.is, before.len.ensures.value), refl,
+      rw (← next) (inv.2 ∙ insert-skip before.args.id before.args.value m i e found less))
+
+pub map-insert-returns {𝓁} : map-insert-returns-goal {𝓁}
+map-insert-returns known before =
+    let m = before.args.map.old in
+    let i = before.loop-i.i in
+    let inv = before.loop-i.invariant in
+    elim before.after-if-i-len-2.branch [
+      | inl way ↦
+          let e = way.element-value.value in
+          let found : get_elem? m i ≡ some e =
+            subst (λ l. get_elem? l i ≡ some e) way.deref-then-i-len.ensures.value way.element-value.is in
+          let same : eqb before.args.id e.0 ≡ true = sym way.equals.ensures.value ∙ way.if-equals.is in
+          let inside : i < length m = omega (way.if-i-len-2.is, before.len-2.ensures.value) in
+          let new : before.args.map.new ≡ set m i (before.args.id, before.args.value) =
+            rw (← way.deref_mut.ensures.before, ← way.deref_mut.ensures.after) way.end-value in
+          let next : i + 1 ≡ suc i = omega in
+          let s2 : insert before.args.id before.args.value (drop i m) ≡ (before.args.id, before.args.value) ∷ drop (suc i) m =
+            rw (← next) (insert-same before.args.id before.args.value m i e found same) in
+          new ∙ set-eq-take-append-cons-drop m i _ inside ∙ sym (inv.2 ∙ ap (λ r. take i m ++ r) s2)
+      | inr way ↦
+          let k = before.args.id in
+          let v = before.args.value in
+          let placed : insert k v (drop i m) ≡ (k, v) ∷ drop i m =
+            elim way.not-then-i-len-2.branch [
+              | inl w2 ↦ insert-end k v m i (omega (w2.if-i-len-2.is, before.len-2.ensures.value))
+              | inr w2 ↦
+                  let e = w2.element-value.value in
+                  let found : get_elem? m i ≡ some e =
+                    subst (λ l. get_elem? l i ≡ some e) w2.deref-then-i-len.ensures.value w2.element-value.is in
+                  let same : eqb k e.0 ≡ false = sym w2.equals.ensures.value ∙ w2.if-equals.is in
+                  elim before.not-then-i-len.branch [
+                    | inl w3 ↦ absurd (omega (w3.if-i-len.is, before.len.ensures.value, w2.if-i-len-2.is, before.len-2.ensures.value))
+                    | inr w3 ↦
+                        let f = w3.element-value.value in
+                        let found3 : get_elem? m i ≡ some f =
+                          subst (λ l. get_elem? l i ≡ some f) w3.deref.ensures.value w3.element-value.is in
+                        let ef : f ≡ e = cc (found, found3) in
+                        let less : ltb e.0 k ≡ false = rw (← ef) (sym w3.less.ensures.value ∙ w3.if-less.is) in
+                        insert-before k v m i e found less same
+                  ]
+            ] in
+          way.insert.ensures.value ∙ sym (inv.2 ∙ ap (λ r. take i m ++ r) placed)
+    ]

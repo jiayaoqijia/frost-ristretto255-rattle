@@ -1,0 +1,177 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Elements: each operation computes a point, takes it to Z = 1 with its encoding, and that is the element.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Elements ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ
+from Rattle.frost_ristretto255.crate.needs use
+    element-impl-Element-add-invariant_of-result-goal, element-impl-Element-add-returns-goal,
+    element-impl-Element-base_times-invariant_of-result-goal, element-impl-Element-base_times-returns-goal,
+    element-impl-Element-identity-invariant_of-result-goal, element-impl-Element-identity-returns-goal,
+    element-impl-Element-negate-invariant_of-result-goal, element-impl-Element-negate-returns-goal,
+    element-impl-Element-times_vartime-invariant_of-result-goal, element-impl-Element-times_vartime-returns-goal,
+    element-impl-Element-is_identity-returns-goal, element-impl-Element-deserialize-invariant_of-element-goal
+from Rattle.ristretto.specs.Lemmas.Ristretto use decode-fine
+from Rattle.ristretto.specs.Ristretto use ristretto_encode
+from Rattle.frost_ristretto255.specs use element_bytes, is_identity, zeros
+from Rattle.ristretto.specs use equal
+from Rattle.ristretto.specs use Point, affine
+from Rattle.ristretto.specs.Lemmas.Curve use
+    Fine, Spot, join, join-commutative, join-fine, join-zero, opposite, opposite-fine, spot, zero-fine, zero_spot
+from Rattle.ristretto.specs.Lemmas.Multiples use Is, affine-is, mult, mult-fine, negative-is, neutral-is
+from Rattle.ristretto.specs.Lemmas.Signing use base-fine, base_spot
+from Rattle.ristretto.specs.Ristretto use point_bytes
+from std.List use List
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- What an element holds, from a point with Z = 1 at the x and y of a point of the curve, and its encoding
+pub made : (P : Point) (bytes : List ℕ) (x y : ℕ) (a : Spot) → P ≡ affine x y → x ≡ a.x → y ≡ a.y
+    → bytes ≡ point_bytes a → Fine a
+    → (P ≡ affine P.X P.Y) × Fine (spot P.X P.Y) × (bytes ≡ element_bytes (spot P.X P.Y))
+made P bytes x y a e ex ey eb f = rw (e, ex, ey) (refl, f, eb)
+
+pub made-spot : (P : Point) (x y : ℕ) (a : Spot) → P ≡ affine x y → x ≡ a.x → y ≡ a.y → spot P.X P.Y ≡ a
+made-spot P x y a e ex ey = rw (e, ex, ey) refl
+
+-- The point of an element is that element.
+pub is-of : (P : Point) → P ≡ affine P.X P.Y → Is P (spot P.X P.Y)
+is-of P e = subst (λ Q. Is Q (spot P.X P.Y)) (sym e) (affine-is (spot P.X P.Y))
+
+pub join-zero-right : (a : Spot) → Fine a → join a zero_spot ≡ a
+join-zero-right a f = join-commutative a zero_spot ∙ join-zero a f
+
+pub mult-zero : (b : Spot) → mult 0 b ≡ zero_spot
+unfolding mult
+mult-zero b = refl
+
+-- ---- The answers
+
+pub element-impl-Element-identity-invariant_of-result {𝓁} : element-impl-Element-identity-invariant_of-result-goal {𝓁}
+element-impl-Element-identity-invariant_of-result known =
+    let P = known.neutral.result in
+    let is : Is P zero_spot = subst (λ Q. Is Q zero_spot) (sym known.neutral.ensures.value) neutral-is in
+    let e = known.encode_affine-bytes.ensures.value P zero_spot known.short.ensures.value zero-fine is in
+    record { fits = made known.at.result _ _ _ zero_spot known.at.ensures.value e.1 e.2 e.0 zero-fine }
+
+pub element-impl-Element-identity-returns {𝓁} : element-impl-Element-identity-returns-goal {𝓁}
+element-impl-Element-identity-returns known =
+    let P = known.neutral.result in
+    let is : Is P zero_spot = subst (λ Q. Is Q zero_spot) (sym known.neutral.ensures.value) neutral-is in
+    let e = known.encode_affine-bytes.ensures.value P zero_spot known.short.ensures.value zero-fine is in
+    made-spot known.at.result _ _ zero_spot known.at.ensures.value e.1 e.2
+
+pub element-impl-Element-base_times-invariant_of-result {𝓁} : element-impl-Element-base_times-invariant_of-result-goal {𝓁}
+element-impl-Element-base_times-invariant_of-result known =
+    let a = mult known.args.n base_spot in
+    let fine = mult-fine known.args.n base_spot base-fine in
+    let is : Is known.multiple_of_base.result a =
+      subst (λ n. Is known.multiple_of_base.result (mult n base_spot)) known.number.ensures.value
+        known.multiple_of_base.ensures.value in
+    let e = known.encode_affine-bytes.ensures.value _ a known.short.ensures.value fine is in
+    record { fits = made known.at.result _ _ _ a known.at.ensures.value e.1 e.2 e.0 fine }
+
+pub element-impl-Element-base_times-returns {𝓁} : element-impl-Element-base_times-returns-goal {𝓁}
+element-impl-Element-base_times-returns known =
+    let a = mult known.args.n base_spot in
+    let fine = mult-fine known.args.n base_spot base-fine in
+    let is : Is known.multiple_of_base.result a =
+      subst (λ n. Is known.multiple_of_base.result (mult n base_spot)) known.number.ensures.value
+        known.multiple_of_base.ensures.value in
+    let e = known.encode_affine-bytes.ensures.value _ a known.short.ensures.value fine is in
+    made-spot known.at.result _ _ a known.at.ensures.value e.1 e.2
+
+-- The point of an element, and that it is on the curve
+pub own : (bytes : List ℕ) (P : Point)
+    → (P ≡ affine P.X P.Y) × Fine (spot P.X P.Y) × (bytes ≡ element_bytes (spot P.X P.Y))
+    → Is P (spot P.X P.Y) × Fine (spot P.X P.Y)
+own bytes P fits = (is-of P fits.0, fits.1)
+
+pub element-impl-Element-add-invariant_of-result {𝓁} : element-impl-Element-add-invariant_of-result-goal {𝓁}
+element-impl-Element-add-invariant_of-result known =
+    let p = known.fields_of-self.point in
+    let q = known.fields_of-other.point in
+    let a = spot p.X p.Y in
+    let b = spot q.X q.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let ib = own _ q known.invariant_of-other.fits in
+    let fine = join-fine a b ia.1 ib.1 in
+    let s = known.sum.ensures.value a b ia.1 ib.1 ia.0 ib.0 in
+    let e = known.encode_affine-bytes.ensures.value s.0 (join a b) s.1 fine s.2 in
+    record { fits = made known.at.result _ _ _ (join a b) known.at.ensures.value e.1 e.2 e.0 fine }
+
+pub element-impl-Element-add-returns {𝓁} : element-impl-Element-add-returns-goal {𝓁}
+element-impl-Element-add-returns known =
+    let p = known.fields_of-self.point in
+    let q = known.fields_of-other.point in
+    let a = spot p.X p.Y in
+    let b = spot q.X q.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let ib = own _ q known.invariant_of-other.fits in
+    let fine = join-fine a b ia.1 ib.1 in
+    let s = known.sum.ensures.value a b ia.1 ib.1 ia.0 ib.0 in
+    let e = known.encode_affine-bytes.ensures.value s.0 (join a b) s.1 fine s.2 in
+    rw (known.fields_of-self.is, known.fields_of-other.is) (made-spot known.at.result _ _ (join a b) known.at.ensures.value e.1 e.2)
+
+pub element-impl-Element-negate-invariant_of-result {𝓁} : element-impl-Element-negate-invariant_of-result-goal {𝓁}
+element-impl-Element-negate-invariant_of-result known =
+    let p = known.fields_of-self.point in
+    let a = spot p.X p.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let fine = opposite-fine a ia.1 in
+    let is = subst (λ Q. Is Q (opposite a)) (sym known.negative.ensures.value) (negative-is p a ia.0) in
+    let e = known.encode_affine-bytes.ensures.value _ (opposite a) known.short.ensures.value fine is in
+    record { fits = made known.at.result _ _ _ (opposite a) known.at.ensures.value e.1 e.2 e.0 fine }
+
+pub element-impl-Element-negate-returns {𝓁} : element-impl-Element-negate-returns-goal {𝓁}
+element-impl-Element-negate-returns known =
+    let p = known.fields_of-self.point in
+    let a = spot p.X p.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let fine = opposite-fine a ia.1 in
+    let is = subst (λ Q. Is Q (opposite a)) (sym known.negative.ensures.value) (negative-is p a ia.0) in
+    let e = known.encode_affine-bytes.ensures.value _ (opposite a) known.short.ensures.value fine is in
+    rw known.fields_of-self.is (made-spot known.at.result _ _ (opposite a) known.at.ensures.value e.1 e.2)
+
+-- k a + 0 B is k a.
+pub both-zero : (k : ℕ) (a : Spot) → Fine a → join (mult k a) (mult 0 base_spot) ≡ mult k a
+both-zero k a f = ap (join (mult k a)) (mult-zero base_spot) ∙ join-zero-right (mult k a) (mult-fine k a f)
+
+pub element-impl-Element-times_vartime-invariant_of-result {𝓁} :
+    element-impl-Element-times_vartime-invariant_of-result-goal {𝓁}
+element-impl-Element-times_vartime-invariant_of-result known =
+    let p = known.fields_of-self.point in
+    let a = spot p.X p.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let k = known.args.k in
+    let fine = mult-fine k a ia.1 in
+    let s = known.sum_of_multiples.ensures.value a ia.1 ia.0 in
+    let is = subst (λ n. Is s.0 n) (rw known.number.ensures.value (both-zero k a ia.1)) s.2 in
+    let e = known.encode_affine-bytes.ensures.value s.0 (mult k a) s.1 fine is in
+    record { fits = made known.at.result _ _ _ (mult k a) known.at.ensures.value e.1 e.2 e.0 fine }
+
+pub element-impl-Element-times_vartime-returns {𝓁} : element-impl-Element-times_vartime-returns-goal {𝓁}
+element-impl-Element-times_vartime-returns known =
+    let p = known.fields_of-self.point in
+    let a = spot p.X p.Y in
+    let ia = own _ p known.invariant_of-self.fits in
+    let k = known.args.k in
+    let fine = mult-fine k a ia.1 in
+    let s = known.sum_of_multiples.ensures.value a ia.1 ia.0 in
+    let is = subst (λ n. Is s.0 n) (rw known.number.ensures.value (both-zero k a ia.1)) s.2 in
+    let e = known.encode_affine-bytes.ensures.value s.0 (mult k a) s.1 fine is in
+    rw known.fields_of-self.is (made-spot known.at.result _ _ (mult k a) known.at.ensures.value e.1 e.2)
+
+pub element-impl-Element-is_identity-returns {𝓁} : element-impl-Element-is_identity-returns-goal {𝓁}
+element-impl-Element-is_identity-returns known =
+    let step : known.same.result ≡ equal (element_bytes (spot known.fields_of-self.point.X known.fields_of-self.point.Y)) zeros =
+      known.same.ensures.value ∙ ap (λ b. equal b zeros) known.invariant_of-self.fits.2 in
+    step ∙ ap is_identity (sym known.fields_of-self.is)
+
+pub element-impl-Element-deserialize-invariant_of-element {𝓁} : element-impl-Element-deserialize-invariant_of-element-goal {𝓁}
+element-impl-Element-deserialize-invariant_of-element known =
+    let P = known.in-Some-decode.field-0 in
+    let d = decode-fine known.in-Some.field-0.now P (sym known.decode-point.ensures.value ∙ known.in-Some-decode.is) in
+    record { fits = (d.0, d.1, known.encode.ensures.value ∙ ap ristretto_encode d.0) }

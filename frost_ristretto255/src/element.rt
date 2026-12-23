@@ -1,0 +1,128 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Elements of Ristretto255: a point of the curve with Z = 1, and its encoding. Every operation ends by taking the
+//! point to Z = 1, so that the encoding is at hand and equality is equality of encodings.
+
+use std::marker::Model;
+
+use ristretto::bytes::same;
+use ristretto::point::{Extended, at, multiple_of_base, negative, neutral, sum, sum_of_multiples};
+use ristretto::ristretto::{decode, encode, encode_affine};
+use ristretto::scalar::ZERO;
+
+use crate::{Error, GroupError};
+use crate::scalar::Scalar;
+
+ghost { from Rattle.ristretto.specs use affine };
+ghost { from Rattle.ristretto.specs.Lemmas.Curve use Fine, Spot, join, opposite, spot, zero_spot };
+ghost { from Rattle.ristretto.specs.Lemmas.Multiples use mult };
+
+/// The encoding of the identity
+const ZEROS: [u8; 32] = [0; 32];
+
+#[derive(Clone, Copy)]
+pub struct Element {
+    bytes: [u8; 32],
+    point: Extended,
+    ghost fits: {
+        (point ≡ affine point.X point.Y) × Fine (spot point.X point.Y)
+          × (bytes ≡ specs.element_bytes (spot point.X point.Y))
+    },
+}
+
+impl Model for Element {
+    ghost Value = { Spot };
+    ghost Element = { λ bytes point. spot point.X point.Y };
+}
+
+impl Element {
+    /// The identity
+    pub fn identity() -> Element
+        ensures { result ≡ zero_spot }
+    {
+        let (bytes, x, y) = encode_affine(neutral().short());
+        Element { bytes, point: at(x, y) }
+    }
+
+    /// The base point times a scalar. The scalar may be a secret: this has no branch and reads no table at a place
+    /// that depends on it.
+    pub fn base_times(n: Scalar) -> Element
+        ensures { result ≡ specs.times_base n }
+    {
+        let (bytes, x, y) = encode_affine(multiple_of_base(n.number()).short());
+        Element { bytes, point: at(x, y) }
+    }
+
+    pub fn add(self, other: Element) -> Element
+        ensures { result ≡ join self other }
+    {
+        let (bytes, x, y) = encode_affine(sum(self.point, other.point));
+        Element { bytes, point: at(x, y) }
+    }
+
+    /// The opposite element
+    pub fn negate(self) -> Element
+        ensures { result ≡ opposite self }
+    {
+        let (bytes, x, y) = encode_affine(negative(self.point).short());
+        Element { bytes, point: at(x, y) }
+    }
+
+    /// This element times a scalar. It branches on the scalar and reads tables by its digits, so both must be public.
+    pub fn times_vartime(self, k: Scalar) -> Element
+        ensures { result ≡ mult k self }
+    {
+        let (bytes, x, y) = encode_affine(sum_of_multiples(k.number(), self.point, ZERO));
+        Element { bytes, point: at(x, y) }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 32]
+        ensures { result ≡ specs.element_bytes self.now }
+    {
+        self.bytes
+    }
+
+    pub fn is_identity(&self) -> bool
+        ensures { result ≡ specs.is_identity self.now }
+    {
+        same(&self.bytes, &ZEROS)
+    }
+
+    /// Whether the two are the same element of the group
+    pub fn equals(&self, other: &Element) -> bool
+        ensures { result ≡ specs.same self.now other.now }
+    {
+        same(&self.bytes, &other.bytes)
+    }
+
+    /// `SerializeElement`, which refuses the identity
+    pub fn serialize(&self) -> Result<[u8; 32], Error>
+        ensures { result ≡ specs.serialize self.now }
+    {
+        if self.is_identity() {
+            return Err(Error::GroupError(GroupError::InvalidIdentityElement));
+        }
+        Ok(self.bytes)
+    }
+
+    /// `DeserializeElement`, which refuses the identity. The slice must have 32 bytes.
+    pub fn deserialize(bytes: &[u8]) -> Result<Element, Error>
+        ensures {
+            result ≡ cond (eqb (length bytes.now) 32) (specs.element_of_bytes bytes.now)
+              (Err (types.Error.GroupError types.GroupError-Type.MalformedElement))
+        }
+    {
+        let Some(bytes) = bytes.as_array::<32>() else {
+            return Err(Error::GroupError(GroupError::MalformedElement));
+        };
+        let Some(point) = decode(bytes) else {
+            return Err(Error::GroupError(GroupError::MalformedElement));
+        };
+        let element = Element { bytes: encode(point), point };
+        if element.is_identity() {
+            return Err(Error::GroupError(GroupError::InvalidIdentityElement));
+        }
+        Ok(element)
+    }
+}

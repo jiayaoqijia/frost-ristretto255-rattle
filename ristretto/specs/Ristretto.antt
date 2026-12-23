@@ -1,0 +1,123 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Ristretto255 (RFC 9496, section 4.3) as the Rust crate `curve25519-dalek` 4.1.3 computes it, which `schnorrkel`
+-- uses: `CompressedRistretto::decompress` and `RistrettoPoint::compress` in `src/ristretto.rs`, and
+-- `FieldElement::sqrt_ratio_i` in `src/field.rs`. Each step is written as that code takes it, in its order of
+-- multiplication. A point is a point of the Edwards curve of Ed25519, and the group law is that of `Lib.antt`.
+--
+-- Bits are numbers 0 and 1, as the crate's `Choice`.
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.ristretto.specs use Point, add, affine, d, equal, mul, p, power, sub
+from Rattle.ristretto.specs.Lemmas.Curve use Spot
+from native.Bool use eqb
+from std.Bool use Bool, cond, false, not, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+
+-- sqrt(-1), and 1/sqrt(a - d) for a = -1 (RFC 9496, section 4.1)
+abbrev pub sqrt_m1 : ℕ
+sqrt_m1 = power 2 ((p - 1) / 4)
+
+abbrev pub invsqrt_a_minus_d : ℕ
+invsqrt_a_minus_d = 54469307008909316920995813868745141605393597292927456921205312896311721017578
+
+-- Whether a number is negative: its lowest bit (section 4.2)
+abbrev pub odd : ℕ → ℕ
+odd a = a % 2
+
+abbrev pub same_bit : ℕ → ℕ → ℕ
+same_bit a b = cond (eqb a b) 1 0
+
+abbrev pub pick : ℕ → ℕ → ℕ → ℕ
+pick bit a b = cond (eqb bit 1) a b
+
+-- -a where the bit is 1
+abbrev pub negate_if : ℕ → ℕ → ℕ
+negate_if a bit = pick bit (sub 0 a) a
+
+-- |a|: a or -a, whichever is even
+abbrev pub absolute : ℕ → ℕ
+absolute a = negate_if a (odd a)
+
+-- ---- SQRT_RATIO_M1 (section 4.2)
+
+pub record Ratio : Type 0 where
+  pub square : ℕ
+  pub root : ℕ
+
+abbrev pub sqrt_ratio_i : ℕ → ℕ → Ratio
+sqrt_ratio_i u v =
+    let v3 = mul (mul v v) v in
+    let v7 = mul (mul v3 v3) v in
+    let r = mul (mul u v3) (power (mul u v7) ((p - 5) / 8)) in
+    let check = mul v (mul r r) in
+    let correct = same_bit check u in
+    let flipped = same_bit check (sub 0 u) in
+    let flipped_i = same_bit check (mul (sub 0 u) sqrt_m1) in
+    let r1 = pick (bit_or flipped flipped_i) (mul sqrt_m1 r) r in
+    record { square = bit_or correct flipped; root = absolute r1 }
+
+abbrev pub invsqrt : ℕ → Ratio
+invsqrt v = sqrt_ratio_i 1 v
+
+-- ---- Decoding (section 4.3.1)
+
+-- The point of a valid s, with the bits that say whether it is valid.
+pub record Decoded : Type 0 where
+  pub ok : ℕ
+  pub t_odd : ℕ
+  pub y : ℕ
+  pub point : Point
+
+abbrev pub step_2 : ℕ → Decoded
+step_2 s =
+    let ss = mul s s in
+    let u1 = sub 1 ss in
+    let u2 = add 1 ss in
+    let u2_sqr = mul u2 u2 in
+    let v = sub (mul (sub 0 d) (mul u1 u1)) u2_sqr in
+    let inv = invsqrt (mul v u2_sqr) in
+    let dx = mul inv.root u2 in
+    let dy = mul inv.root (mul dx v) in
+    let x = absolute (mul (add s s) dx) in
+    let y = mul u1 dy in
+    let t = mul x y in
+    record { ok = inv.square; t_odd = odd t; y = y; point = record { X = x; Y = y; Z = 1; T = t } }
+
+-- The number of 32 bytes, without its highest bit, modulo p: `FieldElement::from_bytes`
+abbrev pub field_of : List ℕ → ℕ
+field_of bytes = of_little_endian bytes % 2 ^ 255 % p
+
+abbrev pub ristretto_decode : List ℕ → Option Point
+ristretto_decode bytes =
+    let s = field_of bytes in
+    cond (not (equal (little_endian 32 s) bytes) || eqb (odd s) 1) none
+      (let r = step_2 s in
+        cond (eqb r.ok 0 || eqb r.t_odd 1 || eqb r.y 0) none (some r.point))
+
+-- ---- Encoding (section 4.3.2)
+
+abbrev pub ristretto_encode : Point → List ℕ
+ristretto_encode P =
+    let u1 = mul (add P.Z P.Y) (sub P.Z P.Y) in
+    let u2 = mul P.X P.Y in
+    let inv = invsqrt (mul u1 (mul u2 u2)) in
+    let i1 = mul inv.root u1 in
+    let i2 = mul inv.root u2 in
+    let z_inv = mul i1 (mul i2 P.T) in
+    let iX = mul P.X sqrt_m1 in
+    let iY = mul P.Y sqrt_m1 in
+    let enchanted = mul i1 invsqrt_a_minus_d in
+    let rotate = odd (mul P.T z_inv) in
+    let X = pick rotate iY P.X in
+    let Y = pick rotate iX P.Y in
+    let den_inv = pick rotate enchanted i2 in
+    let Y2 = negate_if Y (odd (mul X z_inv)) in
+    little_endian 32 (absolute (mul den_inv (sub P.Z Y2)))
+
+-- The encoding of a point of the curve, given by its x and y
+abbrev pub point_bytes : Spot → List ℕ
+point_bytes a = ristretto_encode (affine a.x a.y)

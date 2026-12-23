@@ -1,0 +1,58 @@
+// Copyright 2026 The getrandom-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Bytes from the Linux kernel's random number generator, with the interface of the Rust crate `getrandom`.
+//!
+//! A contract here says which system calls were made and that the buffer is what the kernel answered. It
+//! can't say that the bytes are random: that is the kernel's promise, not this crate's.
+
+#![targets("x86_64-linux")]
+#![total]
+
+mod error;
+mod linux_raw;
+
+pub use error::Error;
+
+/// Fills `dest` with bytes from the kernel. An empty buffer makes no system call.
+///
+/// A short read is continued, an interrupted call is made again, and any other failure is returned. On an
+/// error, nothing is promised of what `dest` holds.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn fill(dest: &mut [u8]) -> Result<(), Error>
+    always io { specs.Own (specs.Asking (length dest.old) io.old) io.log }
+    ensures io { specs.Fills io.old io.new dest.old dest.new result }
+{
+    if !dest.is_empty() {
+        linux_raw::fill_inner(dest)?;
+    }
+    Ok(())
+}
+
+/// Four bytes from the kernel, as a number in this machine's byte order, which is little-endian.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn u32() -> Result<u32, Error>
+    always io { specs.Own (specs.Asking 4 io.old) io.log }
+    ensures io { specs.Gives 4 io.old io.new result }
+{
+    let mut bytes = [0; 4];
+    fill(&mut bytes)?;
+    Ok(u32::from_le_bytes(bytes))
+}
+
+/// Eight bytes from the kernel, as a number in this machine's byte order, which is little-endian.
+#[partial]
+#[never_panics]
+#[unconfined]
+pub fn u64() -> Result<u64, Error>
+    always io { specs.Own (specs.Asking 8 io.old) io.log }
+    ensures io { specs.Gives 8 io.old io.new result }
+{
+    let mut bytes = [0; 8];
+    fill(&mut bytes)?;
+    Ok(u64::from_le_bytes(bytes))
+}

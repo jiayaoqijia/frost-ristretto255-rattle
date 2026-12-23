@@ -1,0 +1,202 @@
+-- Copyright 2026 The schnorrkel-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What Ristretto255's decoding gives is a point of the curve, in affine form.
+
+from Prim.Native.Nat use bit_or, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.ristretto.specs use Point, add, affine, d, mul, p, power, sub
+from Rattle.ristretto.specs.Lemmas.Curve use Fine, On, Spot, spot
+from Rattle.ristretto.specs.Lemmas.Field use
+    Same, Zero, added, by_ring, cancel, is_sub, minus, multiplied, product-ne, root-is, sub-small, var
+from Rattle.ristretto.specs.Lemmas.Multiples use is_add, is_mul, mul-small, muls, subs
+from Rattle.ristretto.specs.Lemmas.Power use computed
+from Rattle.ristretto.specs.Ristretto use
+    absolute, field_of, negate_if, odd, pick, ristretto_decode, same_bit, sqrt_m1, sqrt_ratio_i, step_2
+from native.Bool use eqb, eqb-eq-false_iff, eqb-eq-true_iff
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.List use List
+from std.Option use Option, none, some
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Signs
+
+negate_if-square : (a b : ℕ) → Same (negate_if a b * negate_if a b) (a * a)
+negate_if-square a b = go (eqb b 1)
+  where
+    go : (c : Bool) → Same (cond c (sub 0 a) a * cond c (sub 0 a) a) (a * a)
+    go true = multiplied _ _ _ _ (is_sub 0 a) (is_sub 0 a) ∙ by_ring (reify var) refl
+    go false = refl
+
+pub absolute-square : (a : ℕ) → Same (absolute a * absolute a) (a * a)
+absolute-square a = negate_if-square a (odd a)
+
+pub absolute-small : (a : ℕ) → a < p → absolute a < p
+absolute-small a small = go (eqb (odd a) 1)
+  where
+    go : (c : Bool) → cond c (sub 0 a) a < p
+    go true = sub-small 0 a
+    go false = small
+
+-- ---- Square roots
+
+pub i-value : sqrt_m1 ≡ 19681161376707505956807079304988542015446066515923890162744021073123829784752
+unfolding power
+i-value = computed p 253 ((p - 1) / 4) 2 19681161376707505956807079304988542015446066515923890162744021073123829784752
+    omega refl
+
+-- The first candidate for 1 / sqrt(w), and its check
+abbrev candidate : ℕ → ℕ
+candidate w = mul (mul 1 (mul (mul w w) w)) (power (mul 1 (mul (mul (mul (mul w w) w) (mul (mul w w) w)) w)) ((p - 5) / 8))
+
+abbrev check : ℕ → ℕ
+check w = mul w (mul (candidate w) (candidate w))
+
+check-is : (w : ℕ) → Same (check w) (w * (candidate w * candidate w))
+check-is w = muls _ _ _ _ refl (is_mul (candidate w) (candidate w))
+
+minus_one : (sub 0 1) ≡ p - 1
+unfolding sub
+minus_one = refl
+
+minus_i : eqb 1 (mul (sub 0 1) sqrt_m1) ≡ false
+unfolding mul sub
+minus_i = rw i-value refl
+
+or_one : (c : Bool) → bit_or 1 (cond c 1 0) ≡ 1
+or_one true = refl
+or_one false = refl
+
+-- The case that w times the square of the candidate is -1
+flipped : (w : ℕ) → check w ≡ sub 0 1 → Same (w * (mul sqrt_m1 (candidate w) * mul sqrt_m1 (candidate w))) 1
+flipped w e =
+    let i = sqrt_m1 in
+    let r = candidate w in
+    let step1 : Same (w * (mul i r * mul i r)) (w * (i * r * (i * r))) =
+        multiplied w w _ _ refl (multiplied _ _ _ _ (is_mul i r) (is_mul i r)) in
+    let step2 : Same (w * (i * r * (i * r))) (i * i * (w * (r * r))) = by_ring (reify var) refl in
+    let step3 : Same (i * i * (w * (r * r))) ((p - 1) * (p - 1)) =
+        multiplied (i * i) (p - 1) (w * (r * r)) (p - 1) root-is
+          (sym (check-is w) ∙ ap (λ x. x % p) (e ∙ minus_one)) in
+    let step4 : Same ((p - 1) * (p - 1)) 1 = refl in
+    step1 ∙ step2 ∙ step3 ∙ step4
+
+ratio-go : (w : ℕ) (c1 c2 : Bool) → eqb (check w) 1 ≡ c1 → eqb (check w) (sub 0 1) ≡ c2
+    → ((sqrt_ratio_i 1 w).square ≡ 0 → ⊥)
+    → Same (w * ((sqrt_ratio_i 1 w).root * (sqrt_ratio_i 1 w).root)) 1
+ratio-go w false false e1 e2 there = absurd (there (rw (e1, e2) refl))
+ratio-go w c1 true e1 e2 there =
+    let e : check w ≡ sub 0 1 = (eqb-eq-true_iff _ _).0 e2 in
+    let r1 = mul sqrt_m1 (candidate w) in
+    rw (e2, or_one (eqb (check w) (mul (sub 0 1) sqrt_m1)))
+      (multiplied w w _ _ refl (absolute-square r1) ∙ flipped w e)
+ratio-go w true false e1 e2 there =
+    let e : check w ≡ 1 = (eqb-eq-true_iff _ _).0 e1 in
+    let r = candidate w in
+    rw (e2, e, minus_i) (multiplied w w _ _ refl (absolute-square r) ∙ sym (check-is w) ∙ ap (λ x. x % p) e)
+
+-- When the bit says that w is a square, the root r has w r^2 = 1.
+pub ratio-one : (w : ℕ) → ((sqrt_ratio_i 1 w).square ≡ 0 → ⊥)
+    → Same (w * ((sqrt_ratio_i 1 w).root * (sqrt_ratio_i 1 w).root)) 1
+ratio-one w there = ratio-go w (eqb (check w) 1) (eqb (check w) (sub 0 1)) refl refl there
+
+-- ---- The curve
+
+zero-kills : (a b : ℕ) → Zero a → Same (a * b) 0
+zero-kills a b z =
+    let e : 0 * b ≡ 0 = omega in
+    multiplied a 0 b b z refl ∙ ap (λ n. n % p) e
+
+-- The equation of the curve from the relations of decoding, with S = s^2 and U1, U2, V as there.
+curve-from : (S Y x U1 U2 V : ℕ) → Same U1 (1 + minus S) → Same U2 (1 + S)
+    → Same V ((0 + minus d) * (U1 * U1) + minus (U2 * U2)) → Same (Y * U2) U1 → Same (x * x * V) (4 * S)
+    → (Zero U2 → ⊥) → (Zero V → ⊥) → On x Y
+curve-from S Y x U1 U2 V h1 h2 hv ha hb nz2 nzv =
+    let c = U2 * U2 * V in
+    let nz : Zero c → ⊥ = product-ne (U2 * U2) V (product-ne U2 U2 nz2 nz2) nzv in
+    let u1 = 1 + minus S in
+    let u2 = 1 + S in
+    let v0 = (0 + minus d) * (u1 * u1) + minus (u2 * u2) in
+    let vv : Same V v0 =
+        hv ∙ added _ _ _ _ (multiplied _ _ _ _ refl (multiplied _ _ _ _ h1 h1))
+          (multiplied (p - 1) (p - 1) _ _ refl (multiplied _ _ _ _ h2 h2)) in
+    let l1 : Same (Y * Y * c) (Y * U2 * (Y * U2) * V) = by_ring (reify var) refl in
+    let l2 : Same (Y * U2 * (Y * U2) * V) (U1 * U1 * V) = multiplied _ _ V V (multiplied _ _ _ _ ha ha) refl in
+    let r1 : Same ((1 + x * x + d * x * x * Y * Y) * c)
+        (U2 * U2 * V + x * x * V * (U2 * U2) + d * (x * x * V) * (Y * U2 * (Y * U2))) = by_ring (reify var) refl in
+    let r2 : Same (U2 * U2 * V + x * x * V * (U2 * U2) + d * (x * x * V) * (Y * U2 * (Y * U2)))
+        (U2 * U2 * V + 4 * S * (U2 * U2) + d * (4 * S) * (U1 * U1)) =
+        added _ _ _ _ (added _ _ _ _ refl (multiplied _ _ _ _ hb refl))
+          (multiplied _ _ _ _ (multiplied d d _ _ refl hb) (multiplied _ _ _ _ ha ha)) in
+    let m1 : Same (U1 * U1 * V) (u1 * u1 * v0) = multiplied _ _ _ _ (multiplied _ _ _ _ h1 h1) vv in
+    let m2 : Same (u1 * u1 * v0) (u2 * u2 * v0 + 4 * S * (u2 * u2) + d * (4 * S) * (u1 * u1)) =
+        by_ring (reify var) refl in
+    let m3 : Same (u2 * u2 * v0 + 4 * S * (u2 * u2) + d * (4 * S) * (u1 * u1))
+        (U2 * U2 * V + 4 * S * (U2 * U2) + d * (4 * S) * (U1 * U1)) =
+        sym (added _ _ _ _ (added _ _ _ _ (multiplied _ _ _ _ (multiplied _ _ _ _ h2 h2) vv)
+          (multiplied _ _ _ _ refl (multiplied _ _ _ _ h2 h2))) (multiplied _ _ _ _ refl (multiplied _ _ _ _ h1 h1))) in
+    cancel (Y * Y) (1 + x * x + d * x * x * Y * Y) c nz (l1 ∙ l2 ∙ m1 ∙ m2 ∙ m3 ∙ sym r2 ∙ sym r1)
+
+-- What step 2 of decoding finds, if its bit says that it is a point, is on the curve.
+pub step_2-fine : (s : ℕ) → ((step_2 s).ok ≡ 0 → ⊥)
+    → Fine (spot (step_2 s).point.X (step_2 s).point.Y)
+step_2-fine s ok =
+    let ss = mul s s in
+    let u1 = sub 1 ss in
+    let u2 = add 1 ss in
+    let u2s = mul u2 u2 in
+    let v = sub (mul (sub 0 d) (mul u1 u1)) u2s in
+    let w = mul v u2s in
+    let I = (sqrt_ratio_i 1 w).root in
+    let dx = mul I u2 in
+    let dy = mul I (mul dx v) in
+    let x0 = mul (add s s) dx in
+    let x = absolute x0 in
+    let y = mul u1 dy in
+    let E : Same (w * (I * I)) 1 = ratio-one w ok in
+    let we : Same w (v * (u2 * u2)) = muls _ _ _ _ refl (is_mul u2 u2) in
+    let E2 : Same (v * (u2 * u2) * (I * I)) 1 = multiplied _ _ _ _ (sym we) refl ∙ E in
+    let h1 : Same u1 (1 + minus ss) = is_sub 1 ss in
+    let h2 : Same u2 (1 + ss) = is_add 1 ss in
+    let hv : Same v ((0 + minus d) * (u1 * u1) + minus (u2 * u2)) =
+        subs _ _ _ _ (muls _ _ _ _ (is_sub 0 d) (is_mul u1 u1)) (is_mul u2 u2) in
+    let ya : Same (y * u2) (u1 * (I * (I * u2 * v)) * u2) =
+        multiplied _ _ _ _ (muls _ _ _ _ refl (muls _ _ _ _ refl (is_mul dx v ∙ multiplied _ _ _ _ (is_mul I u2) refl)))
+          refl in
+    let ha : Same (y * u2) u1 =
+        ya ∙ by_ring (reify var) refl ∙ multiplied u1 u1 _ 1 refl E2 ∙ by_ring (reify var) refl in
+    let xb : Same (x * x * v) (4 * ss) =
+        multiplied _ _ v v (absolute-square x0) refl
+          ∙ multiplied _ _ v v (multiplied _ _ _ _ (muls _ _ _ _ (is_add s s) (is_mul I u2))
+              (muls _ _ _ _ (is_add s s) (is_mul I u2))) refl
+          ∙ by_ring (reify var) refl ∙ multiplied (4 * (s * s)) (4 * (s * s)) _ 1 refl E2
+          ∙ by_ring (reify var) refl ∙ sym (multiplied 4 4 _ _ refl (is_mul s s)) in
+    let nz2 : Zero u2 → ⊥ = λ z.
+        let none : Same (v * (u2 * u2) * (I * I)) 0 =
+            by_ring (reify var) refl ∙ zero-kills u2 (v * u2 * (I * I)) z in
+        absurd (omega only (sym E2 ∙ none)) in
+    let nzv : Zero v → ⊥ = λ z.
+        let none : Same (v * (u2 * u2) * (I * I)) 0 =
+            by_ring (reify var) refl ∙ zero-kills v ((u2 * u2) * (I * I)) z in
+        absurd (omega only (sym E2 ∙ none)) in
+    record {
+      x_small = absolute-small x0 (mul-small _ _);
+      y_small = mul-small _ _;
+      on = curve-from ss y x u1 u2 v h1 h2 hv ha xb nz2 nzv;
+    }
+
+-- ---- Decoding
+
+dec-go : (s : ℕ) (c1 c2 : Bool) (P : Point) → c2 ≡ (eqb (step_2 s).ok 0 || eqb (step_2 s).t_odd 1 || eqb (step_2 s).y 0)
+    → cond c1 none (cond c2 none (some (step_2 s).point)) ≡ some P
+    → (P ≡ affine P.X P.Y) × Fine (spot P.X P.Y)
+dec-go s true c2 P e found = absurd (cc found)
+dec-go s false true P e found = absurd (cc found)
+dec-go s false false P e found =
+    let same : (step_2 s).point ≡ P = cc found in
+    let ok : (step_2 s).ok ≡ 0 → ⊥ = λ z. absurd (grind (e, z)) in
+    subst (λ Q. (Q ≡ affine Q.X Q.Y) × Fine (spot Q.X Q.Y)) same (refl, step_2-fine s ok)
+
+-- A decoded point is on the curve, with Z = 1 and T = x y.
+pub decode-fine : (bytes : List ℕ) (P : Point) → ristretto_decode bytes ≡ some P
+    → (P ≡ affine P.X P.Y) × Fine (spot P.X P.Y)
+decode-fine bytes P found = dec-go (field_of bytes) _ _ P refl found

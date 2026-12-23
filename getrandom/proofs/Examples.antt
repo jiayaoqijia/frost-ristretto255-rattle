@@ -1,0 +1,108 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Known runs, to check the spec itself. The proof checker computes them.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from native.List use get_or, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.getrandom.specs use
+    Asked, Ends, Exchange, UNEXPECTED, custom, error_of, failed, filled, joined, little_endian, more, none_yet,
+    one_more, raw_os_error, step
+from Rattle.getrandom.specs.Lemmas use asked_start
+from Rattle.std.specs.System.Linux use request
+
+abbrev a_call : (left : ℕ) (received : List ℕ) (answer : ℤ) → Exchange
+a_call left received answer = record {
+  request = request "getrandom" [ left, 0 ] [];
+  received = [ received ];
+  result = answer;
+}
+
+-- ---- A buffer of 8 bytes, filled by three calls
+
+abbrev short : Exchange
+short = a_call 8 [ 1, 2, 3 ] (pos 3)
+
+abbrev interrupted : Exchange
+interrupted = a_call 5 [] (negsuc 3)
+
+abbrev last : Exchange
+last = a_call 5 [ 4, 5, 6, 7, 8 ] (pos 5)
+
+-- A short read of 3 leaves 5, an interruption leaves 5, and 5 more are all.
+pub three_calls : Ends 8 [ short, interrupted, last ] filled
+three_calls =
+    ([ short, interrupted ], 5, last,
+      one_more [ short ] 5 interrupted 5 (one_more [] 8 short 5 none_yet refl refl) refl refl,
+      refl, refl, refl)
+
+pub their_bytes : joined [ short, interrupted, last ] ≡ [ 1, 2, 3, 4, 5, 6, 7, 8 ]
+their_bytes = refl
+
+pub as_u64 : little_endian [ 1, 2, 3, 4, 5, 6, 7, 8 ] ≡ 0x0807_0605_0403_0201
+as_u64 = refl
+
+pub as_u32 : little_endian [ 0x78, 0x56, 0x34, 0x12 ] ≡ 0x1234_5678
+as_u32 = refl
+
+-- The kernel may write more than it counts. Only what it counts is taken.
+pub counted_only : joined [ a_call 4 [ 9, 9, 9, 9 ] (pos 2), a_call 2 [ 7, 7 ] (pos 2) ] ≡ [ 9, 9, 7, 7 ]
+counted_only = refl
+
+-- ---- What the contract refuses
+
+single : (earlier : List Exchange) (end only : Exchange)
+    → earlier ++ [ end ] ≡ [ only ]
+    → (earlier ≡ []) × (end ≡ only)
+single [] end only same = (refl, ap (λ calls. get_or calls 0 only) same)
+single (_ ∷ []) _ _ same = absurd (omega only (ap length same))
+single (_ ∷ _ ∷ _) _ _ same = absurd (omega only (ap length same))
+
+-- A short read alone is no `Ok`: `fill` can't stop after 3 of 8 bytes.
+pub short_read_is_not_all : ¬ Ends 8 [ short ] filled
+short_read_is_not_all (earlier, left, end, asked, same, _, ends) =
+    let (none, is) = single earlier end short same in
+    let whole : left ≡ 8 = asked_start 8 earlier left asked none in
+    let stops : step 8 (pos 3) ≡ filled =
+      subst (λ n. step n (pos 3) ≡ filled) whole (subst (λ call. step left call.result ≡ filled) is ends) in
+    absurd (cc only stops)
+
+-- Nor is an interruption an error: `fill` can't return after `EINTR` alone.
+pub interruption_is_no_end : (error : _) → ¬ Ends 8 [ a_call 8 [] (negsuc 3) ] (failed error)
+interruption_is_no_end error (earlier, left, end, asked, same, _, ends) =
+    let (none, is) = single earlier end (a_call 8 [] (negsuc 3)) same in
+    let whole : left ≡ 8 = asked_start 8 earlier left asked none in
+    let stops : step 8 (negsuc 3) ≡ failed error =
+      subst (λ n. step n (negsuc 3) ≡ failed error) whole
+        (subst (λ call. step left call.result ≡ failed error) is ends) in
+    absurd (cc only stops)
+
+-- ---- Answers
+
+-- `EAGAIN` is 11, so the kernel answers -11.
+pub again :
+    (step 32 (negsuc 10) ≡ failed (error_of (negsuc 10))) × (raw_os_error (error_of (negsuc 10)) ≡ Some (pos 11))
+again = (refl, refl)
+
+-- No bytes at all, and more bytes than the buffer has.
+pub nothing : step 32 (pos 0) ≡ failed UNEXPECTED
+nothing = refl
+
+pub too_many : step 32 (pos 33) ≡ failed UNEXPECTED
+too_many = refl
+
+pub exactly : step 32 (pos 32) ≡ filled
+exactly = refl
+
+pub fewer : step 32 (pos 20) ≡ more 12
+fewer = refl
+
+pub custom_code : custom 7 ≡ record { field-0 = pos 131079 }
+custom_code = refl

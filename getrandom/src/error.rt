@@ -1,0 +1,48 @@
+// Copyright 2026 The getrandom-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! The crate's error: a code that is negative for an error of the system, and positive for the crate's own.
+
+/// A failure of `fill`, `u32` or `u64`.
+#[derive(Clone, Copy, PartialEq, Eq, Drop)]
+pub struct Error(i32);
+
+impl Error {
+    /// This target is not supported. No function of this port returns it.
+    pub const UNSUPPORTED: Error = Error(65536);
+    /// The system gave an error number that is not positive. No function of this port returns it.
+    pub const ERRNO_NOT_POSITIVE: Error = Error(65537);
+    /// The kernel answered what it never should: no bytes, or more than were asked for.
+    pub const UNEXPECTED: Error = Error(65538);
+
+    /// The error for a system call's negative answer.
+    pub(crate) fn from_neg_error_code(code: i32) -> Error
+        ensures { result ≡ specs.from_neg_error_code code }
+    {
+        if code < 0 {
+            Error(code)
+        } else {
+            Error::UNEXPECTED
+        }
+    }
+
+    /// The system's error number, which is positive, or `None` for an error of the crate's own.
+    #[inline]
+    pub fn raw_os_error(self) -> Option<i32>
+        ensures { result ≡ specs.raw_os_error self }
+    {
+        let code = self.0;
+        if code >= 0 {
+            None
+        } else {
+            code.checked_neg()
+        }
+    }
+
+    /// An error of the caller's own, numbered from `n`.
+    pub const fn new_custom(n: u16) -> Error
+        ensures { result ≡ specs.custom n }
+    {
+        Error(131072 + (n as i32))
+    }
+}

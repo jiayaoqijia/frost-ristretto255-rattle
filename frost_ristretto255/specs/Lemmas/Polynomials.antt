@@ -1,0 +1,465 @@
+-- Copyright 2026 The vsss-rs-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Polynomials modulo a prime, as lists of coefficients: sums, linear factors, division by x - r, and the two
+-- theorems of Shamir's scheme.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.field.specs use IsPrime, minus, over, plus, times
+from Rattle.field.specs.Lemmas.Division use
+    minus-below, minus-self, minus-zero, nothing-times, over-below, over-times, plus-below, times-below, times-inverse,
+    times-nothing, times-some, times-zero
+from Rattle.field.specs.Lemmas.Ring use ring, var
+from Rattle.frost_ristretto255.specs.Shamir use Below, Distinct, basis, differences, eval, interpolated, product, sum_to, without
+from native.List use get_or, length
+from native.Nat use mod-eq-sub-mod, mod-eq_of_lt, zero-mod
+from std.List use List, [], ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+-- ---- Values are below p.
+
+pub eval-below : (p : ℕ) → 1 < p → (f : List ℕ) (x : ℕ) → eval p f x < p
+eval-below p large [] x = omega
+eval-below p large (c ∷ cs) x = plus-below p c (times p x (eval p cs x)) large
+
+zero-plus : (p v : ℕ) → v < p → plus p 0 v ≡ v
+unfolding plus
+zero-plus p v small = ap (λ it. it % p) (omega only) ∙ mod-eq_of_lt small
+
+plus-zero : (p v : ℕ) → v < p → plus p v 0 ≡ v
+unfolding plus
+plus-zero p v small = ap (λ it. it % p) (omega only) ∙ mod-eq_of_lt small
+
+-- ---- Sums, multiples and negations
+
+pub add_p : (p : ℕ) → List ℕ → List ℕ → List ℕ
+add_p p [] b = b
+add_p p (a ∷ rest) [] = a ∷ rest
+add_p p (a ∷ rest) (b ∷ bs) = plus p a b ∷ add_p p rest bs
+
+pub eval-add : (p : ℕ) → 1 < p → (a b : List ℕ) (x : ℕ) → eval p (add_p p a b) x ≡ plus p (eval p a x) (eval p b x)
+unfolding add_p
+eval-add p large [] b x = sym (zero-plus p (eval p b x) (eval-below p large b x))
+eval-add p large (a ∷ rest) [] x = sym (plus-zero p (eval p (a ∷ rest) x) (eval-below p large (a ∷ rest) x))
+eval-add p large (a ∷ rest) (b ∷ bs) x =
+    ap (λ it. plus p (plus p a b) (times p x it)) (eval-add p large rest bs x) ∙ ring large (reify var) refl
+
+pub scale_p : (p c : ℕ) → List ℕ → List ℕ
+scale_p p c [] = []
+scale_p p c (a ∷ rest) = times p c a ∷ scale_p p c rest
+
+pub eval-scale : (p : ℕ) → 1 < p → (c : ℕ) (a : List ℕ) (x : ℕ) → eval p (scale_p p c a) x ≡ times p c (eval p a x)
+unfolding scale_p
+eval-scale p large c [] x = sym (times-nothing p c)
+eval-scale p large c (a ∷ rest) x =
+    ap (λ it. plus p (times p c a) (times p x it)) (eval-scale p large c rest x) ∙ ring large (reify var) refl
+
+pub neg_p : (p : ℕ) → List ℕ → List ℕ
+neg_p p [] = []
+neg_p p (a ∷ rest) = minus p 0 a ∷ neg_p p rest
+
+pub eval-neg : (p : ℕ) → 1 < p → (a : List ℕ) (x : ℕ) → eval p (neg_p p a) x ≡ minus p 0 (eval p a x)
+unfolding neg_p
+eval-neg p large [] x = sym (minus-self p 0 (omega only large))
+eval-neg p large (a ∷ rest) x =
+    ap (λ it. plus p (minus p 0 a) (times p x it)) (eval-neg p large rest x) ∙ ring large (reify var) refl
+
+-- ---- Lengths
+
+pub length-add : (p : ℕ) (a b : List ℕ) (n : ℕ) → length a ≤ n → length b ≤ n → length (add_p p a b) ≤ n
+unfolding add_p
+length-add p [] b n la lb = lb
+length-add p (a ∷ rest) [] n la lb = la
+length-add p (a ∷ rest) (b ∷ bs) zero la lb = absurd (omega only la)
+length-add p (a ∷ rest) (b ∷ bs) (suc n) la lb = omega (length-add p rest bs n (omega only la) (omega only lb))
+
+pub length-scale : (p c : ℕ) (a : List ℕ) → length (scale_p p c a) ≡ length a
+unfolding scale_p
+length-scale p c [] = refl
+length-scale p c (a ∷ rest) = ap suc (length-scale p c rest)
+
+pub length-neg : (p : ℕ) (a : List ℕ) → length (neg_p p a) ≡ length a
+unfolding neg_p
+length-neg p [] = refl
+length-neg p (a ∷ rest) = ap suc (length-neg p rest)
+
+-- ---- Division by x - r: g z ≡ (z - r) q z + g r
+
+pub quot : (p r : ℕ) → List ℕ → List ℕ
+quot p r [] = []
+quot p r (c ∷ []) = []
+quot p r (c ∷ (d ∷ ds)) = eval p (d ∷ ds) r ∷ quot p r (d ∷ ds)
+
+pub length-quot : (p r : ℕ) (g : List ℕ) → length (quot p r g) ≡ length g - 1
+unfolding quot
+length-quot p r [] = refl
+length-quot p r (c ∷ []) = refl
+length-quot p r (c ∷ (d ∷ ds)) = omega (length-quot p r (d ∷ ds))
+
+pub eval-quot : (p : ℕ) → 1 < p → (r : ℕ) (g : List ℕ) (z : ℕ)
+    → eval p g z ≡ plus p (times p (minus p z r) (eval p (quot p r g) z)) (eval p g r)
+unfolding quot
+eval-quot p large r [] z =
+    sym (ap (λ it. plus p it 0) (times-nothing p (minus p z r)) ∙ plus-zero p 0 (omega only large))
+eval-quot p large r (c ∷ []) z = ring large (reify var) refl
+eval-quot p large r (c ∷ (d ∷ ds)) z =
+    ap (λ it. plus p c (times p z it)) (eval-quot p large r (d ∷ ds) z) ∙ ring large (reify var) refl
+
+-- ---- A polynomial with fewer coefficients than roots is 0.
+
+plus-zero-below : (p a : ℕ) → 1 < p → plus p a 0 ≡ 0 → a < p → a ≡ 0
+unfolding plus
+plus-zero-below p a large none small = sym (mod-eq_of_lt small) ∙ ap (λ it. it % p) (omega only) ∙ none
+
+-- The roots are listed in xs, none twice.
+pub vanishes : (p : ℕ) → IsPrime p → (xs g : List ℕ)
+    → length g ≤ length xs
+    → Distinct xs
+    → Below p xs
+    → ((i : ℕ) → i < length xs → eval p g (get_or xs i 0) ≡ 0)
+    → (z : ℕ) → eval p g z ≡ 0
+vanishes p prime [] [] short apart below roots z = refl
+vanishes p prime [] (c ∷ cs) short apart below roots z = absurd (omega only short)
+vanishes p prime (x ∷ xs) g short apart below roots z =
+    let large : 1 < p = prime.0 in
+    let q = quot p x g in
+    let short-q : length q ≤ length xs = omega (length-quot p x g, short) in
+    let apart-xs : Distinct xs = λ i j li lj e. omega only (apart (suc i) (suc j) (omega only li) (omega only lj) e) in
+    let below-xs : Below p xs = λ i li. below (suc i) (omega only li) in
+    let at-x : eval p g x ≡ 0 = roots 0 (omega only) in
+    let roots-q : (i : ℕ) → i < length xs → eval p q (get_or xs i 0) ≡ 0 = λ i li.
+      let xi = get_or xs i 0 in
+      let d = minus p xi x in
+      let v = eval p q xi in
+      let none : plus p (times p d v) 0 ≡ 0 =
+        sym (ap (plus p (times p d v)) at-x) ∙ sym (eval-quot p large x g xi) ∙ roots (suc i) (omega only li) in
+      let product : times p d v ≡ 0 = plus-zero-below p (times p d v) large none (times-below p d v large) in
+      let some_d : d ≢ 0 = λ dz.
+        absurd (omega only (apart (suc i) 0 (omega only li) (omega only)
+          (minus-zero p xi x (below (suc i) (omega only li)) (below 0 (omega only)) dz))) in
+      times-zero p d v prime (minus-below p xi x large) (eval-below p large q xi) product some_d in
+    let rest : eval p q z ≡ 0 = vanishes p prime xs q short-q apart-xs below-xs roots-q z in
+    eval-quot p large x g z
+    ∙ ap (λ it. plus p (times p (minus p z x) it) (eval p g x)) rest
+    ∙ ap (plus p (times p (minus p z x) 0)) at-x
+    ∙ ap (λ it. plus p it 0) (times-nothing p (minus p z x))
+    ∙ plus-zero p 0 (omega only large)
+
+-- ---- Small facts of the arithmetic
+
+times-one : (p a : ℕ) → a < p → times p a 1 ≡ a
+unfolding times
+times-one p a small = ap (λ it. it % p) (omega only) ∙ mod-eq_of_lt small
+
+minus-nothing : (p a : ℕ) → a < p → minus p a 0 ≡ a
+unfolding minus
+minus-nothing p a small =
+    let up : p ≤ a + (p - 0 % p) = omega (zero-mod p) in
+    mod-eq-sub-mod up ∙ ap (λ it. it % p) (omega (zero-mod p)) ∙ mod-eq_of_lt small
+
+pub plus-negated : (p a : ℕ) → 1 < p → a < p → plus p a (minus p 0 a) ≡ 0
+plus-negated p a large small = ring large (reify var) refl ∙ minus-self p a small
+
+pub negated-zero : (p a b : ℕ) → 1 < p → a < p → b < p → plus p a (minus p 0 b) ≡ 0 → a ≡ b
+negated-zero p a b large sa sb none =
+    let same : minus p a b ≡ plus p a (minus p 0 b) = ring large (reify var) refl in
+    minus-zero p a b sa sb (same ∙ none)
+
+-- ---- Lists without one element, and differences
+
+pub length-without : (xs : List ℕ) (i : ℕ) → i < length xs → suc (length (without xs i)) ≡ length xs
+length-without [] i lt = absurd (omega only lt)
+length-without (x ∷ xs) zero lt = refl
+length-without (x ∷ xs) (suc i) lt = ap suc (length-without xs i (omega only lt))
+
+get-without-low : (xs : List ℕ) (i j : ℕ) → j < i → get_or (without xs i) j 0 ≡ get_or xs j 0
+get-without-low [] i j lt = refl
+get-without-low (x ∷ xs) zero j lt = absurd (omega only lt)
+get-without-low (x ∷ xs) (suc i) zero lt = refl
+get-without-low (x ∷ xs) (suc i) (suc j) lt = get-without-low xs i j (omega only lt)
+
+get-without-high : (xs : List ℕ) (i j : ℕ) → i ≤ j → get_or (without xs i) j 0 ≡ get_or xs (suc j) 0
+get-without-high [] i j le = refl
+get-without-high (x ∷ xs) zero j le = refl
+get-without-high (x ∷ xs) (suc i) zero le = absurd (omega only le)
+get-without-high (x ∷ xs) (suc i) (suc j) le = get-without-high xs i j (omega only le)
+
+-- Each element of the list without the one at i is one at another index.
+pub without-index : (xs : List ℕ) (i j : ℕ) → i < length xs → j < length (without xs i)
+    → (m : ℕ) × (get_or (without xs i) j 0 ≡ get_or xs m 0) × (m < length xs) × (m ≢ i)
+without-index xs i j li lj =
+    let size = length-without xs i li in
+    let cases : (j < i) ⊎ (i ≤ j) = omega in
+    elim cases [
+      | inl low ↦ (j, get-without-low xs i j low, omega only (low, li), λ e. omega only (e, low))
+      | inr high ↦ (suc j, get-without-high xs i j high, omega only (size, lj), λ e. omega only (e, high))
+    ]
+
+pub length-differences : (p z : ℕ) (l : List ℕ) → length (differences p z l) ≡ length l
+length-differences p z [] = refl
+length-differences p z (y ∷ ys) = ap suc (length-differences p z ys)
+
+pub get-differences : (p z : ℕ) (l : List ℕ) (j : ℕ) → j < length l
+    → get_or (differences p z l) j 0 ≡ minus p (get_or l j 0) z
+get-differences p z [] j lt = absurd (omega only lt)
+get-differences p z (y ∷ ys) zero lt = refl
+get-differences p z (y ∷ ys) (suc j) lt = get-differences p z ys j (omega only lt)
+
+pub differences-zero : (p : ℕ) → (l : List ℕ) → Below p l → differences p 0 l ≡ l
+differences-zero p [] below = refl
+differences-zero p (y ∷ ys) below =
+    ap₂ (λ a b. a ∷ b) (minus-nothing p y (below 0 (omega only)))
+      (differences-zero p ys (λ j lj. below (suc j) (omega only lj)))
+
+-- ---- Products
+
+product-from-zero : (p : ℕ) (l : List ℕ) → product p 0 l ≡ 0
+product-from-zero p [] = refl
+product-from-zero p (a ∷ l) = ap (λ it. product p it l) (nothing-times p a) ∙ product-from-zero p l
+
+pub product-zero : (p acc : ℕ) (l : List ℕ) (j : ℕ) → j < length l → get_or l j 0 ≡ 0 → product p acc l ≡ 0
+product-zero p acc [] j lj e = absurd (omega only lj)
+product-zero p acc (a ∷ l) zero lj e =
+    ap (λ it. product p (times p acc it) l) e ∙ ap (λ it. product p it l) (times-nothing p acc) ∙ product-from-zero p l
+product-zero p acc (a ∷ l) (suc j) lj e = product-zero p (times p acc a) l j (omega only lj) e
+
+product-scale : (p : ℕ) → 1 < p → (acc b : ℕ) (l : List ℕ) → product p (times p acc b) l ≡ times p acc (product p b l)
+product-scale p large acc b [] = refl
+product-scale p large acc b (c ∷ l) =
+    let moved : times p (times p acc b) c ≡ times p acc (times p b c) = ring large (reify var) refl in
+    ap (λ it. product p it l) moved ∙ product-scale p large acc (times p b c) l
+
+pub product-cons : (p : ℕ) → 1 < p → (a : ℕ) (l : List ℕ) → product p 1 (a ∷ l) ≡ times p a (product p 1 l)
+product-cons p large a l =
+    let swapped : times p 1 a ≡ times p a 1 = ring large (reify var) refl in
+    ap (λ it. product p it l) swapped ∙ product-scale p large a 1 l
+
+pub product-some : (p : ℕ) → IsPrime p → (acc : ℕ) (l : List ℕ) → acc < p → acc ≢ 0
+    → ((j : ℕ) → j < length l → (get_or l j 0 < p) × (get_or l j 0 ≢ 0))
+    → (product p acc l < p) × (product p acc l ≢ 0)
+product-some p prime acc [] small some el = (small, some)
+product-some p prime acc (a ∷ l) small some el =
+    let first = el 0 (omega only) in
+    product-some p prime (times p acc a) l (times-below p acc a prime.0)
+      (times-some p acc a prime small first.0 some first.1) (λ j lj. el (suc j) (omega only lj))
+
+-- ---- Products of linear factors: (r1 - z) (r2 - z) ..
+
+pub mul_by : (p r : ℕ) → List ℕ → List ℕ
+mul_by p r g = add_p p (scale_p p r g) (neg_p p (0 ∷ g))
+
+pub eval-mul_by : (p : ℕ) → 1 < p → (r : ℕ) (g : List ℕ) (z : ℕ)
+    → eval p (mul_by p r g) z ≡ times p (minus p r z) (eval p g z)
+unfolding mul_by
+eval-mul_by p large r g z =
+    eval-add p large (scale_p p r g) (neg_p p (0 ∷ g)) z
+    ∙ ap₂ (plus p) (eval-scale p large r g z) (eval-neg p large (0 ∷ g) z) ∙ ring large (reify var) refl
+
+pub length-mul_by : (p r : ℕ) (g : List ℕ) → length (mul_by p r g) ≤ suc (length g)
+unfolding mul_by
+length-mul_by p r g =
+    length-add p (scale_p p r g) (neg_p p (0 ∷ g)) (suc (length g)) (omega (length-scale p r g))
+      (omega (length-neg p (0 ∷ g)))
+
+pub prod_poly : (p : ℕ) → List ℕ → List ℕ
+prod_poly p [] = 1 ∷ []
+prod_poly p (r ∷ rs) = mul_by p r (prod_poly p rs)
+
+pub eval-prod : (p : ℕ) → 1 < p → (rs : List ℕ) (z : ℕ) → eval p (prod_poly p rs) z ≡ product p 1 (differences p z rs)
+unfolding prod_poly
+eval-prod p large [] z = ap (plus p 1) (times-nothing p z) ∙ plus-zero p 1 large
+eval-prod p large (r ∷ rs) z =
+    eval-mul_by p large r (prod_poly p rs) z ∙ ap (times p (minus p r z)) (eval-prod p large rs z)
+    ∙ sym (product-cons p large (minus p r z) (differences p z rs))
+
+pub length-prod : (p : ℕ) (rs : List ℕ) → length (prod_poly p rs) ≤ suc (length rs)
+unfolding prod_poly
+length-prod p [] = omega
+length-prod p (r ∷ rs) = omega (length-mul_by p r (prod_poly p rs), length-prod p rs)
+
+-- ---- Sums
+
+pub sum_poly : (p n : ℕ) → (ℕ → List ℕ) → List ℕ
+sum_poly p zero F = []
+sum_poly p (suc n) F = add_p p (sum_poly p n F) (F n)
+
+pub eval-sum : (p : ℕ) → 1 < p → (n : ℕ) (F : ℕ → List ℕ) (z : ℕ)
+    → eval p (sum_poly p n F) z ≡ sum_to p n (λ i. eval p (F i) z)
+unfolding sum_poly
+eval-sum p large zero F z = refl
+eval-sum p large (suc n) F z =
+    eval-add p large (sum_poly p n F) (F n) z ∙ ap (λ it. plus p it (eval p (F n) z)) (eval-sum p large n F z)
+
+pub length-sum : (p n : ℕ) (F : ℕ → List ℕ) (m : ℕ) → ((i : ℕ) → i < n → length (F i) ≤ m) → length (sum_poly p n F) ≤ m
+unfolding sum_poly
+length-sum p zero F m each = omega
+length-sum p (suc n) F m each =
+    length-add p (sum_poly p n F) (F n) m (length-sum p n F m (λ i li. each i (omega only li))) (each n (omega only))
+
+sum-zero : (p : ℕ) → 1 < p → (n : ℕ) (f : ℕ → ℕ) → ((i : ℕ) → i < n → f i ≡ 0) → sum_to p n f ≡ 0
+sum-zero p large zero f none = refl
+sum-zero p large (suc n) f none =
+    ap₂ (plus p) (sum-zero p large n f (λ i li. none i (omega only li))) (none n (omega only)) ∙ plus-zero p 0 (omega only large)
+
+pub sum-single : (p : ℕ) → 1 < p → (n k : ℕ) (f : ℕ → ℕ) → k < n → ((i : ℕ) → i < n → i ≢ k → f i ≡ 0) → f k < p
+    → sum_to p n f ≡ f k
+sum-single p large zero k f lt others small = absurd (omega only lt)
+sum-single p large (suc n) k f lt others small =
+    let cases : (k ≡ n) ⊎ (k < n) = omega in
+    elim cases [
+      | inl last ↦
+          ap (λ it. plus p it (f n)) (sum-zero p large n f (λ i li. others i (omega only li) (λ e. omega only (e, li, last))))
+          ∙ zero-plus p (f n) (rw (sym last) small) ∙ ap f (sym last)
+      | inr before ↦
+          ap₂ (plus p) (sum-single p large n k f before (λ i li. others i (omega only li)) small)
+            (others n (omega only) (λ e. omega only (e, before)))
+          ∙ plus-zero p (f k) small
+    ]
+
+pub sum-ext : (p n : ℕ) (f g : ℕ → ℕ) → ((i : ℕ) → i < n → f i ≡ g i) → sum_to p n f ≡ sum_to p n g
+sum-ext p zero f g same = refl
+sum-ext p (suc n) f g same = ap₂ (plus p) (sum-ext p n f g (λ i li. same i (omega only li))) (same n (omega only))
+
+-- ---- Lagrange's polynomial through the points (xs i, ys i)
+
+abbrev pub inv : ℕ → ℕ → ℕ
+inv p b = b ^ (p - 2) % p
+
+abbrev pub denom : (p : ℕ) → List ℕ → ℕ → ℕ
+denom p xs i = product p 1 (differences p (get_or xs i 0) (without xs i))
+
+pub term : (p : ℕ) (xs ys : List ℕ) (i : ℕ) → List ℕ
+term p xs ys i = scale_p p (times p (get_or ys i 0) (inv p (denom p xs i))) (prod_poly p (without xs i))
+
+pub lagr : (p : ℕ) (xs ys : List ℕ) → List ℕ
+lagr p xs ys = sum_poly p (length xs) (term p xs ys)
+
+eval-term : (p : ℕ) → 1 < p → (xs ys : List ℕ) (i z : ℕ)
+    → eval p (term p xs ys i) z
+      ≡ times p (times p (get_or ys i 0) (inv p (denom p xs i))) (product p 1 (differences p z (without xs i)))
+unfolding term
+eval-term p large xs ys i z =
+    eval-scale p large (times p (get_or ys i 0) (inv p (denom p xs i))) (prod_poly p (without xs i)) z
+    ∙ ap (times p (times p (get_or ys i 0) (inv p (denom p xs i)))) (eval-prod p large (without xs i) z)
+
+pub length-lagr : (p : ℕ) (xs ys : List ℕ) → length (lagr p xs ys) ≤ length xs
+unfolding lagr term
+length-lagr p xs ys =
+    length-sum p (length xs) (term p xs ys) (length xs) (λ i li.
+      omega (length-scale p (times p (get_or ys i 0) (inv p (denom p xs i))) (prod_poly p (without xs i)),
+        length-prod p (without xs i), length-without xs i li))
+
+-- The product of the differences from one point to the others is not 0.
+pub denom-some : (p : ℕ) → IsPrime p → (xs : List ℕ) → Distinct xs → Below p xs → (k : ℕ) → k < length xs
+    → (denom p xs k < p) × (denom p xs k ≢ 0)
+denom-some p prime xs apart below k lk =
+    let large : 1 < p = prime.0 in
+    let xk = get_or xs k 0 in
+    let w = without xs k in
+    product-some p prime 1 (differences p xk w) large (λ e. omega only e) (λ j lj.
+      let lw : j < length w = omega (lj, length-differences p xk w) in
+      let src = without-index xs k j lk lw in
+      let m = src.0 in
+      let at : get_or (differences p xk w) j 0 ≡ minus p (get_or xs m 0) xk =
+        get-differences p xk w j lw ∙ ap (λ it. minus p it xk) src.1 in
+      (rw at (minus-below p (get_or xs m 0) xk large),
+        λ none. src.3 (apart m k src.2 lk (minus-zero p (get_or xs m 0) xk (below m src.2) (below k lk) (sym at ∙ none)))))
+
+key : (p y d : ℕ) → IsPrime p → y < p → d < p → d ≢ 0 → times p (times p y (inv p d)) d ≡ y
+key p y d prime sy sd some =
+    let large : 1 < p = prime.0 in
+    let moved : times p (times p y (inv p d)) d ≡ times p y (times p (times p 1 (inv p d)) d) = ring large (reify var) refl in
+    moved ∙ ap (λ it. times p y (times p it d)) (times-inverse p 1 d)
+    ∙ ap (times p y) (over-times p 1 d prime large sd some) ∙ times-one p y sy
+
+-- At each of its points, the polynomial has the value given there.
+pub lagr-at : (p : ℕ) → IsPrime p → (xs ys : List ℕ) → Distinct xs → Below p xs → (k : ℕ) → k < length xs
+    → get_or ys k 0 < p → eval p (lagr p xs ys) (get_or xs k 0) ≡ get_or ys k 0
+unfolding lagr
+lagr-at p prime xs ys apart below k lk small =
+    let large : 1 < p = prime.0 in
+    let xk = get_or xs k 0 in
+    let f : ℕ → ℕ = λ i. eval p (term p xs ys i) xk in
+    let others : (i : ℕ) → i < length xs → i ≢ k → f i ≡ 0 = λ i li ne.
+      let w = without xs i in
+      let size = length-without xs i li in
+      let cases : (k < i) ⊎ (i < k) = omega (ne) in
+      let zero-at : (j : ℕ) → j < length w → get_or w j 0 ≡ xk → product p 1 (differences p xk w) ≡ 0 = λ j lj at.
+        product-zero p 1 (differences p xk w) j (omega (lj, length-differences p xk w))
+          (get-differences p xk w j lj ∙ ap (λ it. minus p it xk) at ∙ minus-self p xk (below k lk)) in
+      let none : product p 1 (differences p xk w) ≡ 0 =
+        elim cases [
+          | inl low ↦ zero-at k (omega (low, li, size)) (get-without-low xs i k low)
+          | inr high ↦
+              zero-at (k - 1) (omega (high, lk, size))
+                (get-without-high xs i (k - 1) (omega only high) ∙ ap (λ it. get_or xs it 0) (omega only high))
+        ] in
+      eval-term p large xs ys i xk ∙ ap (times p (times p (get_or ys i 0) (inv p (denom p xs i)))) none
+      ∙ times-nothing p (times p (get_or ys i 0) (inv p (denom p xs i))) in
+    let d = denom-some p prime xs apart below k lk in
+    eval-sum p large (length xs) (term p xs ys) xk
+    ∙ sum-single p large (length xs) k f lk others (eval-below p large (term p xs ys k) xk)
+    ∙ eval-term p large xs ys k xk ∙ key p (get_or ys k 0) (denom p xs k) prime small d.0 d.1
+
+-- At 0 each term is the share's value times the coefficient that code computes.
+at-zero : (p y n d : ℕ) → 1 < p → times p (times p y (inv p d)) n ≡ times p y (over p n d)
+at-zero p y n d large = ring large (reify var) refl ∙ ap (times p y) (times-inverse p n d)
+
+pub lagr-zero : (p : ℕ) → 1 < p → (xs ys : List ℕ) → Below p xs → eval p (lagr p xs ys) 0 ≡ interpolated p xs ys
+unfolding lagr
+lagr-zero p large xs ys below =
+    eval-sum p large (length xs) (term p xs ys) 0
+    ∙ sum-ext p (length xs) (λ i. eval p (term p xs ys i) 0) (λ i. times p (get_or ys i 0) (basis p xs i)) (λ i li.
+        let w = without xs i in
+        let below-w : Below p w = λ j lj.
+          let src = without-index xs i j li lj in rw src.1 (below src.0 src.2) in
+        eval-term p large xs ys i 0
+        ∙ ap (λ it. times p (times p (get_or ys i 0) (inv p (denom p xs i))) (product p 1 it)) (differences-zero p w below-w)
+        ∙ at-zero p (get_or ys i 0) (product p 1 w) (denom p xs i) large)
+
+-- ---- The two theorems
+
+-- Any t shares of a polynomial with at most t coefficients give its value at 0, which is the secret.
+pub combined : (p : ℕ) → IsPrime p → (f xs ys : List ℕ)
+    → length f ≤ length xs
+    → Distinct xs
+    → Below p xs
+    → ((i : ℕ) → i < length xs → get_or ys i 0 ≡ eval p f (get_or xs i 0))
+    → interpolated p xs ys ≡ eval p f 0
+combined p prime f xs ys short apart below shares =
+    let large : 1 < p = prime.0 in
+    let l = lagr p xs ys in
+    let g = add_p p f (neg_p p l) in
+    let short-g : length g ≤ length xs =
+      length-add p f (neg_p p l) (length xs) short (omega (length-neg p l, length-lagr p xs ys)) in
+    let at : (z : ℕ) → eval p g z ≡ plus p (eval p f z) (minus p 0 (eval p l z)) = λ z.
+      eval-add p large f (neg_p p l) z ∙ ap (plus p (eval p f z)) (eval-neg p large l z) in
+    let roots : (i : ℕ) → i < length xs → eval p g (get_or xs i 0) ≡ 0 = λ i li.
+      let xi = get_or xs i 0 in
+      let small : get_or ys i 0 < p = rw (shares i li) (eval-below p large f xi) in
+      at xi ∙ ap (λ it. plus p (eval p f xi) (minus p 0 it)) (lagr-at p prime xs ys apart below i li small ∙ shares i li)
+      ∙ plus-negated p (eval p f xi) large (eval-below p large f xi) in
+    let none : eval p g 0 ≡ 0 = vanishes p prime xs g short-g apart below roots 0 in
+    let same : eval p f 0 ≡ eval p l 0 =
+      negated-zero p (eval p f 0) (eval p l 0) large (eval-below p large f 0) (eval-below p large l 0) (sym (at 0) ∙ none) in
+    sym (lagr-zero p large xs ys below) ∙ sym same
+
+below-zero-cons : (p : ℕ) (xs : List ℕ) → 1 < p → Below p xs → Below p (0 ∷ xs)
+below-zero-cons p xs large below zero lj = omega only large
+below-zero-cons p xs large below (suc j) lj = below j (omega only lj)
+
+-- Fewer shares say nothing of the secret: for t - 1 shares at points other than 0 and any secret s, a polynomial
+-- with t coefficients has those shares and s at 0.
+pub hiding : (p : ℕ) → IsPrime p → (xs ys : List ℕ) (s : ℕ)
+    → Distinct (0 ∷ xs)
+    → Below p xs
+    → ((i : ℕ) → i < length xs → get_or ys i 0 < p)
+    → s < p
+    → (f : List ℕ) × (length f ≤ suc (length xs)) × (eval p f 0 ≡ s)
+        × ((i : ℕ) → i < length xs → eval p f (get_or xs i 0) ≡ get_or ys i 0)
+hiding p prime xs ys s apart below small-ys small-s =
+    let below-all : Below p (0 ∷ xs) = below-zero-cons p xs prime.0 below in
+    (lagr p (0 ∷ xs) (s ∷ ys), length-lagr p (0 ∷ xs) (s ∷ ys),
+      lagr-at p prime (0 ∷ xs) (s ∷ ys) apart below-all 0 (omega only) small-s,
+      λ i li. lagr-at p prime (0 ∷ xs) (s ∷ ys) apart below-all (suc i) (omega only li) (small-ys i li))

@@ -1,0 +1,56 @@
+-- Copyright 2026 The vsss-rs-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Shamir's secret sharing over the numbers modulo a prime p, copied from vsss-rs-rattle. A share is an identifier x and
+-- a value y, both below p. Shares of a secret s are the values of a polynomial whose constant is s.
+-- `Lemmas.Polynomials.combined` proves that `interpolated` gives the constant back from any t shares of a polynomial
+-- with t coefficients.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌<◌
+from Rattle.field.specs use minus, over, plus, times
+from native.List use get_or, length
+from std.List use List, [], ◌∷◌
+from std.Path use ◌≡◌
+
+-- A polynomial is the list of its coefficients, the constant first. Its value at x, by Horner's rule:
+abbrev pub eval : (p : ℕ) → List ℕ → ℕ → ℕ
+eval p [] x = 0
+eval p (c ∷ cs) x = plus p c (times p x (eval p cs x))
+
+-- The list without its element at an index
+abbrev pub without : List ℕ → ℕ → List ℕ
+without [] _ = []
+without (x ∷ xs) zero = xs
+without (x ∷ xs) (suc i) = x ∷ without xs i
+
+-- A product from the left, as code computes it
+abbrev pub product : (p acc : ℕ) → List ℕ → ℕ
+product p acc [] = acc
+product p acc (a ∷ rest) = product p (times p acc a) rest
+
+-- Each element minus x
+abbrev pub differences : (p x : ℕ) → List ℕ → List ℕ
+differences p x [] = []
+differences p x (y ∷ ys) = minus p y x ∷ differences p x ys
+
+-- The coefficient of the share at index i in the value at 0: the product of the other identifiers, over the product
+-- of their differences from this one.
+abbrev pub basis : (p : ℕ) → List ℕ → ℕ → ℕ
+basis p xs i =
+    over p (product p 1 (without xs i)) (product p 1 (differences p (get_or xs i 0) (without xs i)))
+
+-- f 0 + ... + f (n - 1), from the left
+abbrev pub sum_to : (p n : ℕ) → (ℕ → ℕ) → ℕ
+sum_to p zero f = 0
+sum_to p (suc n) f = plus p (sum_to p n f) (f n)
+
+-- What shares give: each value times its coefficient, added up from the first share on
+abbrev pub interpolated : (p : ℕ) → (xs ys : List ℕ) → ℕ
+interpolated p xs ys = sum_to p (length xs) λ i. times p (get_or ys i 0) (basis p xs i)
+
+-- No identifier comes twice.
+abbrev pub Distinct : List ℕ → Type 0
+Distinct xs = (i j : ℕ) → i < length xs → j < length xs → get_or xs i 0 ≡ get_or xs j 0 → i ≡ j
+
+abbrev pub Below : ℕ → List ℕ → Type 0
+Below p xs = (i : ℕ) → i < length xs → get_or xs i 0 < p

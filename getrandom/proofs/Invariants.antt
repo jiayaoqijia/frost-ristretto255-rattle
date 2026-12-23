@@ -1,0 +1,21 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ◌<◌
+from Rattle.getrandom.crate.given use linux_raw-fill_inner-given, linux_raw-fill_inner-io-given
+from Rattle.getrandom.crate.proofs.Calls use Inv
+from native.List use length
+
+-- Without a log, the loop keeps only that there is room to ask for.
+abbrev pub linux_raw-fill_inner {𝓁} : linux_raw-fill_inner-given {𝓁, _}
+linux_raw-fill_inner = record { loop-answer = λ now. 0 < length now.rest.old }
+
+-- The calls so far have written the buffer up to `rest`, and each was a short read or was interrupted.
+abbrev pub linux_raw-fill_inner-io {𝓁} : linux_raw-fill_inner-io-given {𝓁, _}
+linux_raw-fill_inner-io = record {
+  loop-answer = λ now.
+      Inv (length now.args.dest.old) now.io.old now.io.now now.args.dest.new now.rest.old now.rest.new;
+}

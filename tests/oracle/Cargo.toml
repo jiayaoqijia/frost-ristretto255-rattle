@@ -1,0 +1,11 @@
+# Writes cases for the vector test, with the keys, shares and signatures that the Rust crate makes.
+[package]
+name = "oracle"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+frost-ristretto255 = "=3.0.0"
+rand_core = "0.6"

@@ -1,0 +1,56 @@
+-- Numbers of four limbs
+from RattleGenerated.Prelude use ThisTarget
+mod Limbs ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use bit_and, bit_or, bit_xor, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+use Rattle.field.crate.needs as needs
+from Rattle.field.specs use number
+from native.Bits use
+    bit_and-two-pow-sub-one, bit_and_comm, bit_or-eq-zero_iff, bit_xor-lt-two-pow, bit_xor-zero, bit_xor_cancel_left,
+    zero-bit_and
+from std.Bool use Bool, cond, false, true
+from native.Nat use mod-lt
+from std.Path use ap, ap₂, refl, sym, ◌∙◌, ◌≡◌
+
+pub number-below : (a b c d : ℕ) → a < 2 ^ 64 → b < 2 ^ 64 → c < 2 ^ 64 → d < 2 ^ 64 → number a b c d < 2 ^ 256
+number-below a b c d p q r s = omega only (p, q, r, s)
+
+pub limbs-impl-Limbs-is_zero-returns {𝓁} : needs.limbs-impl-Limbs-is_zero-returns-goal {𝓁}
+limbs-impl-Limbs-is_zero-returns known =
+    let it = known.fields_of-self in
+    grind_qf (bit_or-eq-zero_iff (bit_or (bit_or it.w0 it.w1) it.w2) it.w3,
+      bit_or-eq-zero_iff (bit_or it.w0 it.w1) it.w2,
+      bit_or-eq-zero_iff it.w0 it.w1)
+
+pub limbs-limb-returns {𝓁} : needs.limbs-limb-returns-goal {𝓁}
+limbs-limb-returns known =
+    let n = known.args.n / 2 ^ known.args.by in
+    let masked : known.and.result ≡ n % 2 ^ 64 =
+      known.and.ensures.value ∙ ap₂ bit_and known.shift_right.ensures.value known.from_u64.ensures.value
+      ∙ bit_and-two-pow-sub-one 64 n in
+    grind_qf only (masked, known.saturating_u64.ensures.value, mod-lt n {m = 2 ^ 64} omega)
+
+pub limbs-impl-Limbs-of-returns {𝓁} : needs.limbs-impl-Limbs-of-returns-goal {𝓁}
+limbs-impl-Limbs-of-returns known =
+    omega only (known.new.ensures.value, known.limb.ensures.value, known.limb-2.ensures.value,
+      known.limb-3.ensures.value,
+      known.limb-4.ensures.value, known.bounded.ensures.value)
+
+-- The mask is 0 or all ones, and a xor (mask and (a xor b)) is a or b. From subtle-rattle.
+select-64 : (a b c m : ℕ) (ch : Bool) → a < 2 ^ 64 → b < 2 ^ 64 → c ≡ cond ch 1 0 → m ≡ (0 + 2 ^ 64 - c) % 2 ^ 64
+    → bit_xor a (bit_and m (bit_xor a b)) ≡ cond ch b a
+select-64 a b c m true sa sb cd md =
+    let ones : m ≡ 2 ^ 64 - 1 = omega (cd, md) in
+    let z = bit_xor a b in
+    let small : z < 2 ^ 64 = bit_xor-lt-two-pow 64 a b sa sb in
+    let kept : bit_and m z ≡ z =
+      ap (λ v. bit_and v z) ones ∙ bit_and_comm (2 ^ 64 - 1) z ∙ bit_and-two-pow-sub-one 64 z ∙ omega small in
+    ap (λ v. bit_xor a v) kept ∙ bit_xor_cancel_left a b
+select-64 a b c m false sa sb cd md =
+    let none : m ≡ 0 = omega (cd, md) in
+    ap (λ v. bit_xor a (bit_and v (bit_xor a b))) none ∙ ap (λ v. bit_xor a v) (zero-bit_and (bit_xor a b)) ∙ bit_xor-zero a
+
+pub limbs-pick-returns {𝓁} : needs.limbs-pick-returns-goal {𝓁}
+limbs-pick-returns known =
+    select-64 known.args.a known.args.b (cond known.args.flag 1 0) known.args.mask known.args.flag known.ranges.a
+      known.ranges.b refl known.requires

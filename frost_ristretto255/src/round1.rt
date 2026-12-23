@@ -1,0 +1,122 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Round one (RFC 9591 section 5.1): each signer draws two nonces and publishes the base point times each.
+
+use std::marker::Model;
+
+use crate::element::Element;
+use crate::hash::h3;
+use crate::scalar::Scalar;
+
+/// The two commitments of a signer
+#[derive(Clone, Copy)]
+pub struct SigningCommitments {
+    hiding: Element,
+    binding: Element,
+}
+
+impl Model for SigningCommitments {
+    ghost Value = { specs.Commitments };
+    ghost SigningCommitments = { λ hiding binding. record { hiding = hiding; binding = binding } };
+}
+
+impl SigningCommitments {
+    pub fn new(hiding: Element, binding: Element) -> SigningCommitments
+        ensures { result ≡ record { hiding = hiding; binding = binding } }
+    {
+        SigningCommitments { hiding, binding }
+    }
+
+    pub fn hiding(&self) -> Element
+        ensures { result ≡ self.now.hiding }
+    {
+        self.hiding
+    }
+
+    pub fn binding(&self) -> Element
+        ensures { result ≡ self.now.binding }
+    {
+        self.binding
+    }
+
+    /// Whether both are the same elements
+    pub fn equals(&self, other: &SigningCommitments) -> bool
+        ensures { result ≡ specs.same_commitments self.now other.now }
+    {
+        self.hiding.equals(&other.hiding) & self.binding.equals(&other.binding)
+    }
+}
+
+/// The two nonces of a signer, and their commitments. They are secret, must be used for one signature only, and are
+/// neither `Copy` nor `Clone`: `round2::sign` takes them by value, so that the compiler refuses a second use.
+#[derive(Drop)]
+pub struct SigningNonces {
+    hiding: Scalar,
+    binding: Scalar,
+    commitments: SigningCommitments,
+}
+
+impl Model for SigningNonces {
+    ghost Value = { specs.Nonces };
+    ghost SigningNonces = {
+        λ hiding binding commitments. record { hiding = hiding; binding = binding; commitments = commitments }
+    };
+}
+
+impl SigningNonces {
+    pub fn commitments(&self) -> SigningCommitments
+        ensures { result ≡ self.now.commitments }
+    {
+        self.commitments
+    }
+
+    pub fn hiding(&self) -> Scalar
+        ensures { result ≡ self.now.hiding }
+    {
+        self.hiding
+    }
+
+    pub fn binding(&self) -> Scalar
+        ensures { result ≡ self.now.binding }
+    {
+        self.binding
+    }
+}
+
+/// `nonce_generate` with the 32 random bytes given: H3 of the bytes and the secret
+pub fn nonce_generate(secret: &Scalar, random_bytes: &[u8; 32]) -> Scalar
+    ensures { result ≡ specs.nonce_generate random_bytes.now secret.now }
+{
+    let mut input = Vec::new();
+    input.extend_from_bytes(random_bytes);
+    input.extend_from_bytes(&secret.serialize());
+    h3(&input)
+}
+
+/// `commit` with the random bytes given, the hiding nonce's first. The nonces are secrets: this has no branch on
+/// them.
+pub fn commit_with_randomness(secret: &Scalar, hiding_random: &[u8; 32], binding_random: &[u8; 32])
+    -> (SigningNonces, SigningCommitments)
+    ensures {
+        (result.0 ≡ specs.commit secret.now hiding_random.now binding_random.now)
+          × (result.1 ≡ (specs.commit secret.now hiding_random.now binding_random.now).commitments)
+    }
+{
+    let hiding = nonce_generate(secret, hiding_random);
+    let binding = nonce_generate(secret, binding_random);
+    let commitments = SigningCommitments { hiding: Element::base_times(hiding), binding: Element::base_times(binding) };
+    (SigningNonces { hiding, binding, commitments }, commitments)
+}
+
+/// `round1::commit`: 32 bytes of the system's generator for each nonce. The program ends if it has none.
+#[partial]
+#[unconfined]
+pub fn commit(secret: &Scalar) -> (SigningNonces, SigningCommitments) {
+    let mut hiding_random = [0u8; 32];
+    let mut binding_random = [0u8; 32];
+    if getrandom::fill(&mut hiding_random).is_err() || getrandom::fill(&mut binding_random).is_err() {
+        panic!("getrandom::fill() failed.");
+    }
+    commit_with_randomness(secret, &hiding_random, &binding_random)
+}

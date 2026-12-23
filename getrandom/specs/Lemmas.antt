@@ -1,0 +1,92 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What follows from the definitions, for callers.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from RattleGenerated.Prelude use Err, None, Ok, Option, Result, Some, ⊤
+from RattleIntegers.Integer use negsuc, pos, ℤ
+from native.Bool use eqb, ltb
+from native.List use get_or, length, take
+from std.Bool use cond, false, true
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+from Rattle.getrandom.specs use
+    Asked, Ends, Exchange, Step, UNEXPECTED, custom, error_of, failed, filled, joined, more, none_yet, one_more,
+    raw_os_error, step, written
+from Rattle.getrandom.types use error-Error as Error
+from std.List use append-nil, append_assoc
+
+-- ---- The bytes
+
+pub joined_snoc : (calls : List Exchange) (call : Exchange)
+    → joined (calls ++ [ call ]) ≡ joined calls ++ written call
+joined_snoc [] call = append-nil (written call)
+joined_snoc (first ∷ rest) call =
+    ap (written first ++◌) (joined_snoc rest call) ∙ sym (append_assoc (written first) (joined rest) (written call))
+
+-- A failed or interrupted call adds no byte.
+pub written_nothing : (call : Exchange) (k : ℕ) → call.result ≡ negsuc k → written call ≡ []
+written_nothing call k is =
+    ap (λ answer. elim answer [ pos n ↦ take n (get_or call.received 0 []) | negsuc _ ↦ [] ]) is
+
+-- ---- What an answer leads to
+
+-- `Ok` comes only from an answer of exactly what was left, which is more than nothing.
+pub filled_is_all : (left : ℕ) (answer : ℤ) → step left answer ≡ filled → (answer ≡ pos left) × (0 < left)
+filled_is_all left (pos zero) is = absurd (cc only is)
+filled_is_all left (pos (suc n)) is = grind
+filled_is_all left (negsuc k) is = grind
+
+-- Another call comes only after an interruption, or after a short read that was not empty.
+pub more_is_short : (left next : ℕ) (answer : ℤ)
+    → step left answer ≡ more next
+    → ((answer ≡ negsuc 3) × (next ≡ left))
+      ⊎ ((count : ℕ) × (answer ≡ pos count) × (0 < count) × (count < left) × (next + count ≡ left))
+more_is_short left next (pos zero) is = absurd (cc only is)
+more_is_short left next (pos (suc n)) is = inr (suc n, refl, omega, grind, grind)
+more_is_short left next (negsuc k) is = inl (grind, grind)
+
+-- An interruption is never returned as an error.
+pub interrupted_goes_on : (left : ℕ) → step left (negsuc 3) ≡ more left
+interrupted_goes_on _ = refl
+
+-- Any other error of the kernel is returned with its number. The model has no number above 4095.
+pub error_is_returned : (left k : ℕ)
+    → ¬ (k ≡ 3)
+    → k < 2147483647
+    → (step left (negsuc k) ≡ failed (error_of (negsuc k)))
+      × (raw_os_error (error_of (negsuc k)) ≡ Some (pos (suc k)))
+error_is_returned left k other small = (grind, grind)
+
+-- The crate's own errors, and a caller's, have no number of the kernel.
+pub unexpected_is_own : raw_os_error UNEXPECTED ≡ None
+unexpected_is_own = refl
+
+pub custom_is_own : (n : ℕ) → raw_os_error (custom n) ≡ None
+custom_is_own _ = refl
+
+-- ---- The calls
+
+-- No call has been made yet just when the whole buffer is left.
+pub asked_start : (size : ℕ) (calls : List Exchange) (left : ℕ)
+    → Asked size calls left
+    → calls ≡ []
+    → left ≡ size
+asked_start size _ _ none_yet _ = refl
+asked_start size _ _ (one_more calls left call next _ _ _) empty =
+    absurd (omega only (ap length empty, length_snoc calls call))
+  where
+    length_snoc : (calls : List Exchange) (call : Exchange) → length (calls ++ [ call ]) ≡ suc (length calls)
+    length_snoc [] _ = refl
+    length_snoc (_ ∷ rest) call = ap suc (length_snoc rest call)
+
+-- The bytes still to come never grow.
+pub asked_within : (size : ℕ) (calls : List Exchange) (left : ℕ) → Asked size calls left → left ≤ size
+asked_within size _ _ none_yet = omega
+asked_within size _ _ (one_more calls left call next earlier _ is) =
+    elim (more_is_short left next call.result is) [
+      | inl same ↦ omega only (same.1, asked_within size calls left earlier)
+      | inr short ↦ omega only (short.4, asked_within size calls left earlier)
+    ]

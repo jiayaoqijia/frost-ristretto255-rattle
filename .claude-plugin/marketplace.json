@@ -1,0 +1,15 @@
+{
+  "name": "frost-ristretto255-rattle",
+  "owner": {
+    "name": "jiayaoqijia",
+    "url": "https://github.com/jiayaoqijia"
+  },
+  "description": "Use frost-ristretto255-rattle, the FROST threshold Schnorr signatures on Ristretto255 (RFC 9591) of the crates frost-core and frost-ristretto255 3.0.0, with proofs, for Rattle: split a key with a trusted dealer, run both signing rounds, aggregate and verify, and prove that honest signers' aggregate verifies.",
+  "plugins": [
+    {
+      "name": "frost-ristretto255-rattle",
+      "source": "./",
+      "description": "Use frost-ristretto255-rattle, the FROST threshold Schnorr signatures on Ristretto255 (RFC 9591) of the crates frost-core and frost-ristretto255 3.0.0, with proofs, for Rattle: split a key with a trusted dealer, run both signing rounds, aggregate and verify, and prove that honest signers' aggregate verifies."
+    }
+  ]
+}

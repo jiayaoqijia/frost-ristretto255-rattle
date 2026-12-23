@@ -1,0 +1,80 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Scalars: what `mul_add` gives is the sum, the product and the difference modulo ℓ.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Scalars ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.field.specs use minus, plus, times, value
+from Rattle.frost_ristretto255.crate.needs use
+    scalar-impl-Scalar-add-returns-goal, scalar-is_zero_number-returns-goal, scalar-impl-Scalar-equals-returns-goal,
+    scalar-impl-Scalar-from_field-invariant_of-result-2-goal, scalar-impl-Scalar-is_zero-returns-goal,
+    scalar-impl-Scalar-mul-returns-goal, scalar-impl-Scalar-sub-returns-goal
+from Rattle.frost_ristretto255.specs use order
+from Rattle.ristretto.specs.Limbs use words
+from Rattle.word.specs use number
+from native.Bool use eqb
+from native.Nat use add-mul-mod_self_left, mod-eq_of_lt, mod-lt
+from std.Bool use Bool
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub add-is : (a b : ℕ) → (b + a * 1) % order ≡ plus order a b
+unfolding plus
+add-is a b = ap (λ x. x % order) omega
+
+pub mul-is : (a b : ℕ) → (0 + a * b) % order ≡ times order a b
+unfolding times
+mul-is a b = ap (λ x. x % order) omega
+
+pub sub-is : (a b : ℕ) → b < order → (a + b * (order - 1)) % order ≡ minus order a b
+unfolding minus
+sub-is a b small =
+    let low : b % order ≡ b = mod-eq_of_lt small in
+    let left : (a + b * (order - 1) + order * 1) % order ≡ (a + b * (order - 1)) % order =
+      add-mul-mod_self_left (a + b * (order - 1)) order 1 in
+    let right : (a + (order - b) + order * b) % order ≡ (a + (order - b)) % order =
+      add-mul-mod_self_left (a + (order - b)) order b in
+    let same : a + b * (order - 1) + order * 1 ≡ a + (order - b) + order * b = omega in
+    sym left ∙ ap (λ x. x % order) same ∙ right ∙ ap (λ c. (a + (order - c)) % order) (sym low)
+
+-- The difference of two numbers below ℓ is 0 only when they are the same.
+pub minus-zero : (a b : ℕ) → a < order → b < order → eqb (minus order a b) 0 ≡ eqb a b
+unfolding minus
+minus-zero a b sa sb = grind
+
+pub scalar-impl-Scalar-add-returns {𝓁} : scalar-impl-Scalar-add-returns-goal {𝓁}
+scalar-impl-Scalar-add-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is) (known.mul_add.ensures.value ∙ add-is _ _)
+
+pub scalar-impl-Scalar-mul-returns {𝓁} : scalar-impl-Scalar-mul-returns-goal {𝓁}
+scalar-impl-Scalar-mul-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is) (known.mul_add.ensures.value ∙ mul-is _ _)
+
+pub scalar-impl-Scalar-sub-returns {𝓁} : scalar-impl-Scalar-sub-returns-goal {𝓁}
+scalar-impl-Scalar-sub-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is)
+      (known.mul_add.ensures.value ∙ sub-is _ _ known.invariant_of-other.below)
+
+pub scalar-impl-Scalar-is_zero-returns {𝓁} : scalar-impl-Scalar-is_zero-returns-goal {𝓁}
+scalar-impl-Scalar-is_zero-returns known = rw known.fields_of-self.is known.is_zero_number.ensures.value
+
+pub scalar-impl-Scalar-equals-returns {𝓁} : scalar-impl-Scalar-equals-returns-goal {𝓁}
+scalar-impl-Scalar-equals-returns known =
+    rw (known.fields_of-self.is, known.fields_of-other.is)
+      (known.is_zero_number.ensures.value ∙ ap (λ d. eqb d 0) (known.mul_add.ensures.value ∙ sub-is _ _ known.invariant_of-other.below)
+        ∙ minus-zero _ _ known.invariant_of-self.below known.invariant_of-other.below)
+
+pub scalar-is_zero_number-returns {𝓁} : scalar-is_zero_number-returns-goal {𝓁}
+scalar-is_zero_number-returns known = rw known.fields_of-n.is (grind known.ranges-fields_of-n)
+
+pub scalar-impl-Scalar-from_field-invariant_of-result-2 {𝓁} : scalar-impl-Scalar-from_field-invariant_of-result-2-goal {𝓁}
+unfolding value
+scalar-impl-Scalar-from_field-invariant_of-result-2 known =
+    let r = known.words-w0.result in
+    let w : words r.0 r.1 r.2 r.3 ≡ number r.0 r.1 r.2 r.3 = omega in
+    let e : words r.0 r.1 r.2 r.3 ≡ value order known.args.a =
+      w ∙ known.words-w0.ensures.value ∙ known.number.ensures.value ∙ ap (λ f. value f known.args.a) known.requires in
+    record { below = rw e (mod-lt _ omega) }

@@ -1,0 +1,142 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- What each loop keeps. Most loops go over a list; their invariant says that the spec of the whole list is the spec
+-- of what is left, from what the loop has made so far.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌<◌, ◌≤◌
+from Rattle.field.specs use times, value
+from Rattle.frost_ristretto255.crate.given use
+    keys-commit_to-given, keys-default_identifiers-given, keys-evaluate_polynomial-given, keys-evaluate_vss-given,
+    keys-has-given, keys-repeats-given, keys-split_with_coefficients-given, map-contains-given, map-from_pairs-given,
+    map-get-given, map-insert-given, signing-all_known-given, signing-cheater-given,
+    signing-encode_group_commitments-given, signing-group_commitment-given, signing-lagrange-given,
+    signing-sum_shares-given
+from Rattle.frost_ristretto255.specs use
+    all_known, bindings, cheater, commitments_bytes, count_from, evaluate_vss, from_list, group_commitment, has,
+    has_identity, has_key, hidings, insert, keys, lookup, order, others, repeats, share_pairs, sum_shares,
+    verifying_pairs, vss_commitment, vss_sum
+from Rattle.frost_ristretto255.specs.Shamir use differences, eval, product
+from Rattle.ristretto.specs.Lemmas.Curve use zero_spot
+from native.List use drop, length, take
+from std.Bool use ◌||◌
+from std.List use [], ◌++◌, ◌∷◌
+from std.Path use ◌≡◌
+
+abbrev pub keys-commit_to {𝓁} : keys-commit_to-given {𝓁, _}
+keys-commit_to = record {
+  loop-c = λ now. now.commitment ++ vss_commitment now.c-iterator ≡ vss_commitment now.coefficients.now;
+}
+
+abbrev pub map-insert {𝓁} : (g : _) → map-insert-given {𝓁, _} g
+map-insert g = record {
+  loop-i = λ now.
+      (now.i ≤ length now.map.old) × (now.map.old ≡ now.args.map.old)
+      × (insert now.id now.value now.map.old ≡ take now.i now.map.old ++ insert now.id now.value (drop now.i now.map.old));
+  loop-i-measure = λ now. length now.map - now.i;
+}
+
+abbrev pub map-from_pairs {𝓁} : (g : _) → map-from_pairs-given {𝓁, _} g
+map-from_pairs g = record {
+  loop-id = λ now. from_list now.map now.id-iterator ≡ from_list [] now.pairs.now;
+}
+
+abbrev pub map-get {𝓁} : (g : _) → map-get-given {𝓁, _} g
+map-get g = record {
+  loop-key = λ now. lookup now.id now.map.now ≡ lookup now.id now.key-iterator;
+}
+
+abbrev pub map-contains {𝓁} : (g : _) → map-contains-given {𝓁, _} g
+map-contains g = record {
+  loop-pair = λ now. has_key now.id now.map.now ≡ has_key now.id now.pair-iterator;
+}
+
+abbrev pub keys-has {𝓁} : keys-has-given {𝓁, _}
+keys-has = record {
+  loop-y = λ now. has now.x now.ids.now ≡ has now.x now.y-iterator;
+}
+
+abbrev pub keys-repeats {𝓁} : keys-repeats-given {𝓁, _}
+keys-repeats = record {
+  loop-i = λ now. (now.i ≤ length now.ids.now) × (repeats now.ids.now ≡ repeats (drop now.i now.ids.now));
+  loop-i-measure = λ now. length now.ids - now.i;
+}
+
+abbrev pub keys-default_identifiers {𝓁} : keys-default_identifiers-given {𝓁, _}
+keys-default_identifiers = record {
+  loop-i = λ now. (now.i ≤ now.n) × (now.ids ≡ count_from 1 now.i);
+  loop-i-measure = λ now. now.n - now.i;
+}
+
+abbrev pub keys-evaluate_polynomial {𝓁} : keys-evaluate_polynomial-given {𝓁, _}
+keys-evaluate_polynomial = record {
+  loop-j = λ now.
+      (0 < now.j) × (now.j ≤ length now.coefficients.now)
+      × (now.x ≡ now.x-2) × (now.value ≡ times order now.x (eval order (drop now.j now.coefficients.now) now.x));
+  loop-j-measure = λ now. now.j;
+}
+
+abbrev pub keys-evaluate_vss {𝓁} : keys-evaluate_vss-given {𝓁, _}
+keys-evaluate_vss = record {
+  loop-c = λ now.
+      (now.x ≡ now.args.x) × (vss_sum now.x now.c-iterator now.power now.sum ≡ evaluate_vss now.args.x now.commitment.now);
+}
+
+abbrev pub keys-split_with_coefficients {𝓁} : keys-split_with_coefficients-given {𝓁, _}
+keys-split_with_coefficients = record {
+  loop-id = λ now.
+      (from_list now.shares (share_pairs now.polynomial now.commitment now.id-iterator)
+        ≡ from_list [] (share_pairs now.polynomial now.commitment now.ids))
+      × (from_list now.verifying_shares (verifying_pairs now.polynomial now.id-iterator)
+        ≡ from_list [] (verifying_pairs now.polynomial now.ids));
+}
+
+abbrev pub signing-encode_group_commitments {𝓁} : signing-encode_group_commitments-given {𝓁, _}
+signing-encode_group_commitments = record {
+  loop-id = λ now.
+      (has_identity now.commitments.now ≡ has_identity now.id-iterator)
+      × (now.bytes ++ commitments_bytes now.id-iterator ≡ commitments_bytes now.commitments.now);
+}
+
+abbrev pub signing-group_commitment {𝓁} : signing-group_commitment-given {𝓁, _}
+signing-group_commitment = record {
+  loop-id = λ now.
+      (has_identity now.commitments.now ≡ has_identity now.id-iterator)
+      × (hidings now.id-iterator now.hidings ≡ hidings now.commitments.now zero_spot)
+      × (bindings now.prefix.now now.id-iterator now.bindings ≡ bindings now.prefix.now now.commitments.now zero_spot);
+}
+
+abbrev pub signing-lagrange {𝓁} : signing-lagrange-given {𝓁, _}
+signing-lagrange = record {
+  loop-xj = λ now.
+      let all = keys now.commitments.now in
+      let rest = keys now.xj-iterator in
+      (now.f ≡ order) × (now.xi < now.f) × (now.num < now.f) × (now.den < now.f) × (value order now.xi ≡ now.x)
+      × (product order 1 (others now.x all) ≡ product order (value order now.num) (others now.x rest))
+      × (product order 1 (differences order now.x (others now.x all))
+        ≡ product order (value order now.den) (differences order now.x (others now.x rest)))
+      × (has now.x all ≡ (now.found || has now.x rest));
+}
+
+abbrev pub signing-sum_shares {𝓁} : signing-sum_shares-given {𝓁, _}
+signing-sum_shares = record {
+  loop-share = λ now. sum_shares now.share-iterator now.z ≡ sum_shares now.shares.now 0;
+}
+
+abbrev pub signing-all_known {𝓁} : signing-all_known-given {𝓁, _}
+signing-all_known = record {
+  loop-id = λ now.
+      all_known now.commitments.now now.shares.now now.verifying_shares.now
+      ≡ all_known now.id-iterator now.shares.now now.verifying_shares.now;
+}
+
+abbrev pub signing-cheater {𝓁} : signing-cheater-given {𝓁, _}
+signing-cheater = record {
+  loop-id = λ now.
+      let R = group_commitment now.prefix.now now.pkg.now.commitments in
+      cheater now.pkg.now now.public.now now.prefix.now R now.c now.shares.now
+      ≡ cheater now.pkg.now now.public.now now.prefix.now R now.c now.id-iterator;
+}

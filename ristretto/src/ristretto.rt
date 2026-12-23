@@ -1,0 +1,137 @@
+// Copyright 2026 The schnorrkel-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Ristretto255 points as 32 bytes, as `curve25519-dalek` 4.1.3 writes and reads them (`src/ristretto.rs`).
+//!
+//! Encoding takes secret points, so it decides by masks only. Decoding takes public bytes, and returns as soon as they
+//! are not a point, as the crate does.
+
+use crate::bytes::{load, same, store};
+use crate::field::{self, choose, equal, number, power_for_root, settle, square, times, Fe};
+use crate::point::{Extended, Short, at, coordinates};
+
+ghost {
+    from Rattle.ristretto.specs.Ristretto use
+        absolute, negate_if, odd, ristretto_decode, ristretto_encode, same_bit, sqrt_ratio_i
+};
+ghost { from Rattle.ristretto.specs.Ristretto use point_bytes };
+ghost { from Rattle.ristretto.specs.Lemmas.Curve use Fine, Spot };
+ghost { from Rattle.ristretto.specs.Lemmas.Multiples use Is };
+ghost { from Rattle.ristretto.specs.Limbs use short };
+
+/// The lowest bit.
+#[inline(always)]
+fn odd_bit(a: Fe) -> u64
+    ensures { result ≡ odd a }
+{
+    number(a).w0 & 1
+}
+
+/// 1 if the numbers are the same, else 0. It looks at all their bits in any case.
+#[inline(always)]
+fn same_bits(a: Fe, b: Fe) -> u64
+    ensures { result ≡ same_bit a b }
+{
+    let (a, b) = (number(a), number(b));
+    ((a.w0 ^ b.w0) | (a.w1 ^ b.w1) | (a.w2 ^ b.w2) | (a.w3 ^ b.w3) == 0) as u64
+}
+
+#[inline(always)]
+fn negative(a: Fe) -> Fe
+    ensures { result ≡ specs.sub 0 a }
+{
+    settle(field::sub(field::ZERO, a))
+}
+
+/// -a if the bit is 1
+#[inline(always)]
+fn negate_if_bit(a: Fe, bit: u64) -> Fe
+    requires { bit < 2 }
+    ensures { result ≡ negate_if a bit }
+{
+    choose(bit, negative(a), a)
+}
+
+#[inline(always)]
+fn absolute_value(a: Fe) -> Fe
+    ensures { result ≡ absolute a }
+{
+    negate_if_bit(a, odd_bit(a))
+}
+
+/// sqrt(u / v), with a bit that says whether u / v is a square other than 0.
+fn sqrt_ratio(u: Fe, v: Fe) -> (u64, Fe)
+    ensures { (result.0 ≡ (sqrt_ratio_i u v).square) × (result.1 ≡ (sqrt_ratio_i u v).root) }
+{
+    let v3 = times(square(v.sum()), v);
+    let v7 = times(square(v3.sum()), v);
+    let r = times(times(u, v3), power_for_root(times(u, v7)));
+    let check = times(v, square(r.sum()));
+    let minus_u = negative(u);
+    let correct = same_bits(check, u);
+    let flipped = same_bits(check, minus_u);
+    let flipped_i = same_bits(check, times(minus_u, field::ROOT_OF_MINUS_1));
+    let r = choose(flipped | flipped_i, times(field::ROOT_OF_MINUS_1, r), r);
+    (correct | flipped, absolute_value(r))
+}
+
+/// The point of these bytes, if they are the encoding of one.
+pub fn decode(bytes: &[u8; 32]) -> Option<Extended>
+    ensures { result ≡ ristretto_decode bytes.now }
+{
+    let s = field::from_number(load(bytes));
+    if !same(&store(number(s)), bytes) || odd_bit(s) == 1 {
+        return None;
+    }
+    let ss = square(s.sum());
+    let u1 = settle(field::sub(field::ONE, ss));
+    let u2 = settle(field::add(field::ONE, ss));
+    let u2_sqr = square(u2.sum());
+    let v = settle(field::sub(times(negative(field::D), square(u1.sum())), u2_sqr));
+    let (ok, inv) = sqrt_ratio(field::ONE, times(v, u2_sqr));
+    let dx = times(inv, u2);
+    let dy = times(inv, times(dx, v));
+    let x = absolute_value(times(settle(field::add(s, s)), dx));
+    let y = times(u1, dy);
+    let t = times(x, y);
+    if ok == 0 || odd_bit(t) == 1 || equal(y, field::ZERO) {
+        None
+    } else {
+        Some(Extended::new(x, y, field::ONE, t))
+    }
+}
+
+/// The 32 bytes of a point.
+pub fn encode(p: Extended) -> [u8; 32]
+    ensures { result ≡ ristretto_encode p }
+{
+    let (x, y, z, t) = p.parts();
+    let u1 = times(settle(field::add(z, y)), settle(field::sub(z, y)));
+    let u2 = times(x, y);
+    let (_, inv) = sqrt_ratio(field::ONE, times(u1, square(u2.sum())));
+    let i1 = times(inv, u1);
+    let i2 = times(inv, u2);
+    let z_inv = times(i1, times(i2, t));
+    let ix = times(x, field::ROOT_OF_MINUS_1);
+    let iy = times(y, field::ROOT_OF_MINUS_1);
+    let enchanted = times(i1, field::INVSQRT_A_MINUS_D);
+    let rotate = odd_bit(times(t, z_inv));
+    let x = choose(rotate, iy, x);
+    let y = choose(rotate, ix, y);
+    let den_inv = choose(rotate, enchanted, i2);
+    let y = negate_if_bit(y, odd_bit(times(x, z_inv)));
+    store(number(absolute_value(times(den_inv, settle(field::sub(z, y))))))
+}
+
+/// The bytes of a point, and its x and y. The inversion first makes Z 1, so that the bytes depend on the point only and
+/// not on how its coordinates are written; `curve25519-dalek` encodes the coordinates as they are, which gives the same
+/// bytes.
+pub fn encode_affine(p: Short) -> ([u8; 32], Fe, Fe)
+    ensures {
+        (P : specs.Point) (a : Spot) → p ≡ short P → Fine a → Is P a →
+          (result.0 ≡ point_bytes a) × (result.1 ≡ a.x) × (result.2 ≡ a.y)
+    }
+{
+    let (x, y) = coordinates(p);
+    (encode(at(x, y)), x, y)
+}

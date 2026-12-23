@@ -1,0 +1,86 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- The order ℓ of Ristretto255 is a prime, by Pocklington's criterion with the primes of ℓ - 1 that the certificate
+-- names, each proved prime the same way or by trial division. `scripts/certify.py` wrote the certificate.
+
+from Prim.Native.Nat use ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌
+from Rattle.field.specs use IsPrime
+from Rattle.field.specs.Lemmas.Pocklington use with_prime, no_primes, pocklington, power, small-prime
+from Rattle.ristretto.specs use order
+from native.Gcd use gcd
+from std.List use [], ◌∷◌
+from std.Path use refl, ◌≡◌
+
+pub prime-17 : IsPrime 17
+prime-17 = small-prime 17 refl
+
+pub prime-5 : IsPrime 5
+prime-5 = small-prime 5 refl
+
+pub prime-2551 : IsPrime 2551
+unfolding gcd power
+prime-2551 =
+    pocklington _ 2 (17 ∷ 5 ∷ [])
+      (with_prime prime-17 (with_prime prime-5 no_primes)) refl
+
+pub prime-1224481 : IsPrime 1224481
+unfolding gcd power
+prime-1224481 =
+    pocklington _ 2 (2551 ∷ [])
+      (with_prime prime-2551 no_primes) refl
+
+pub prime-73 : IsPrime 73
+prime-73 = small-prime 73 refl
+
+pub prime-3797 : IsPrime 3797
+unfolding gcd power
+prime-3797 =
+    pocklington _ 2 (73 ∷ [])
+      (with_prime prime-73 no_primes) refl
+
+pub prime-531581 : IsPrime 531581
+unfolding gcd power
+prime-531581 =
+    pocklington _ 2 (3797 ∷ [])
+      (with_prime prime-3797 no_primes) refl
+
+pub prime-1257559732178653 : IsPrime 1257559732178653
+unfolding gcd power
+prime-1257559732178653 =
+    pocklington _ 2 (1224481 ∷ 531581 ∷ [])
+      (with_prime prime-1224481 (with_prime prime-531581 no_primes)) refl
+
+pub prime-4434155615661930479 : IsPrime 4434155615661930479
+unfolding gcd power
+prime-4434155615661930479 =
+    pocklington _ 2 (1257559732178653 ∷ [])
+      (with_prime prime-1257559732178653 no_primes) refl
+
+pub prime-172054593956031949258510691 : IsPrime 172054593956031949258510691
+unfolding gcd power
+prime-172054593956031949258510691 =
+    pocklington _ 2 (4434155615661930479 ∷ [])
+      (with_prime prime-4434155615661930479 no_primes) refl
+
+pub prime-19757330305831588566944191468367130476339 : IsPrime 19757330305831588566944191468367130476339
+unfolding gcd power
+prime-19757330305831588566944191468367130476339 =
+    pocklington _ 2 (172054593956031949258510691 ∷ [])
+      (with_prime prime-172054593956031949258510691 no_primes) refl
+
+pub prime-276602624281642239937218680557139826668747 : IsPrime 276602624281642239937218680557139826668747
+unfolding gcd power
+prime-276602624281642239937218680557139826668747 =
+    pocklington _ 2 (19757330305831588566944191468367130476339 ∷ [])
+      (with_prime prime-19757330305831588566944191468367130476339 no_primes) refl
+
+pub prime-ristretto-l : IsPrime 0x1000000000000000000000000000000014def9dea2f79cd65812631a5cf5d3ed
+unfolding gcd power
+prime-ristretto-l =
+    pocklington _ 2 (276602624281642239937218680557139826668747 ∷ [])
+      (with_prime prime-276602624281642239937218680557139826668747 no_primes) refl
+
+
+pub order-prime : IsPrime order
+order-prime = prime-ristretto-l

@@ -1,0 +1,114 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! FROST(ristretto255, SHA-512), two-round threshold Schnorr signatures (RFC 9591), with the interface of the Rust
+//! crates frost-core and frost-ristretto255: a trusted dealer's keys, round one, round two, aggregation and
+//! verification.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod element;
+pub mod hash;
+pub mod identifier;
+pub mod keys;
+pub mod map;
+pub mod round1;
+pub mod round2;
+pub mod scalar;
+pub mod signing;
+
+pub use element::Element;
+pub use identifier::Identifier;
+pub use keys::{KeyPackage, PublicKeyPackage, SecretShare, SigningKey, VerifyingKey, VerifyingShare};
+pub use round1::{SigningCommitments, SigningNonces};
+pub use round2::SignatureShare;
+pub use scalar::Scalar;
+pub use signing::{Signature, SigningPackage, aggregate, verify_signature_share};
+
+// ---- The errors of frost-core, with the same variants
+
+/// The identifiers of the signers whose shares failed their checks. frost-core keeps them in a `Vec` in the error;
+/// here the vector is inside this struct.
+#[derive(Drop)]
+pub struct Culprits {
+    ids: Vec<Identifier>,
+}
+
+impl std::marker::Model for Culprits {
+    ghost Value = { List ℕ };
+    ghost Culprits = { λ ids. ids };
+}
+
+impl Culprits {
+    /// The culprit alone
+    pub fn one(id: Identifier) -> Culprits
+        ensures { result ≡ id ∷ [] }
+    {
+        let mut ids = Vec::new();
+        ids.push(id);
+        Culprits { ids }
+    }
+
+    pub fn ids(&self) -> &[Identifier]
+        ensures { result.now ≡ self.now }
+    {
+        &self.ids
+    }
+}
+
+/// Why a scalar was refused
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum FieldError {
+    /// The 32 bytes are no number below the order.
+    MalformedScalar,
+    /// The scalar may not be zero here.
+    InvalidZeroScalar,
+}
+
+/// Why an element of the group was refused
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum GroupError {
+    /// The 32 bytes are no encoding of an element.
+    MalformedElement,
+    /// The element may not be the identity here.
+    InvalidIdentityElement,
+    /// Ristretto255 has no such elements; the variant is kept for the crate's list.
+    InvalidNonPrimeOrderElement,
+}
+
+/// The errors of frost-core. Those of distributed key generation, refreshing and repairing are kept for the list,
+/// and nothing here returns them.
+#[derive(Drop)]
+pub enum Error {
+    InvalidMinSigners,
+    InvalidMaxSigners,
+    InvalidCoefficients,
+    MalformedIdentifier,
+    DuplicatedIdentifier,
+    UnknownIdentifier,
+    IncorrectNumberOfIdentifiers,
+    MalformedSigningKey,
+    MalformedVerifyingKey,
+    MalformedSignature,
+    InvalidSignature,
+    DuplicatedShares,
+    IncorrectNumberOfShares,
+    IdentityCommitment,
+    MissingCommitment,
+    IncorrectCommitment,
+    IncorrectNumberOfCommitments,
+    InvalidSignatureShare { culprits: Culprits },
+    InvalidSecretShare { culprit: Option<Identifier> },
+    PackageNotFound,
+    IncorrectNumberOfPackages,
+    IncorrectPackage,
+    DKGNotSupported,
+    InvalidProofOfKnowledge { culprit: Identifier },
+    FieldError(FieldError),
+    GroupError(GroupError),
+    InvalidCoefficient,
+    IdentifierDerivationNotSupported,
+    SerializationError,
+    DeserializationError,
+}

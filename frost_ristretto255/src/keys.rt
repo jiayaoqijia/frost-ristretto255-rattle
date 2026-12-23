@@ -1,0 +1,485 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Keys from a trusted dealer (RFC 9591 appendix C): the secret is the constant of a random polynomial, each
+//! participant's share is its value at the participant's identifier, and the commitment to the polynomial lets each
+//! participant check its share (`SecretShare::verify`).
+
+use std::marker::Model;
+
+use crate::element::Element;
+use crate::Error;
+use crate::identifier::Identifier;
+use crate::map::insert;
+use crate::scalar::Scalar;
+
+ghost { from Rattle.frost_ristretto255.specs.Shamir use eval };
+ghost { from Rattle.ristretto.specs.Lemmas.Curve use Spot };
+
+/// A participant's share of the secret
+pub type SigningShare = Scalar;
+
+/// A participant's share of the group key: the base point times its signing share
+pub type VerifyingShare = Element;
+
+/// The group's key, which checks signatures
+#[derive(Clone, Copy)]
+pub struct VerifyingKey {
+    element: Element,
+}
+
+impl Model for VerifyingKey {
+    ghost Value = { Spot };
+    ghost VerifyingKey = { λ element. element };
+}
+
+impl VerifyingKey {
+    pub fn new(element: Element) -> VerifyingKey
+        ensures { result ≡ element }
+    {
+        VerifyingKey { element }
+    }
+
+    pub fn to_element(self) -> Element
+        ensures { result ≡ self }
+    {
+        self.element
+    }
+
+    /// `VerifyingKey::serialize`, which refuses the identity
+    pub fn serialize(&self) -> Result<[u8; 32], Error>
+        ensures { result ≡ specs.serialize self.now }
+    {
+        self.element.serialize()
+    }
+
+    pub fn deserialize(bytes: &[u8]) -> Result<VerifyingKey, Error>
+        ensures {
+            result ≡ cond (eqb (length bytes.now) 32) (specs.element_of_bytes bytes.now)
+              (Err (types.Error.GroupError types.GroupError-Type.MalformedElement))
+        }
+    {
+        match Element::deserialize(bytes) {
+            Ok(element) => Ok(VerifyingKey { element }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// The group's secret. It is never 0.
+#[derive(Clone, Copy)]
+pub struct SigningKey {
+    scalar: Scalar,
+    ghost nonzero: { 0 < scalar },
+}
+
+impl Model for SigningKey {
+    ghost Value = { ℕ };
+    ghost SigningKey = { λ scalar. scalar };
+}
+
+impl SigningKey {
+    /// `SigningKey::from_scalar`, which refuses 0
+    pub fn from_scalar(scalar: Scalar) -> Result<SigningKey, Error>
+        ensures { result ≡ cond (eqb scalar 0) (Err types.Error.MalformedSigningKey) (Ok scalar) }
+    {
+        if scalar.is_zero() {
+            return Err(Error::MalformedSigningKey);
+        }
+        Ok(SigningKey { scalar })
+    }
+
+    pub fn to_scalar(self) -> Scalar
+        ensures { result ≡ self }
+    {
+        self.scalar
+    }
+
+    /// A secret from 64 bytes of the system's generator, reduced, drawn again while it is 0. The program ends if the
+    /// system has no random bytes.
+    #[partial]
+    #[unconfined]
+    pub fn new() -> SigningKey {
+        loop {
+            let s = random_scalar();
+            if !s.is_zero() {
+                return SigningKey { scalar: s };
+            }
+        }
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey
+        ensures { result ≡ specs.times_base self.now }
+    {
+        VerifyingKey { element: Element::base_times(self.scalar) }
+    }
+}
+
+/// `Scalar::random`: 64 bytes of the system's generator, reduced modulo ℓ
+#[partial]
+#[unconfined]
+pub fn random_scalar() -> Scalar {
+    let mut wide = [0u8; 64];
+    if getrandom::fill(&mut wide).is_err() {
+        panic!("getrandom::fill() failed.");
+    }
+    Scalar::from_wide(&wide)
+}
+
+/// What the dealer gives one participant: its identifier, its share, and the commitment to the polynomial
+#[derive(Drop)]
+pub struct SecretShare {
+    identifier: Identifier,
+    signing_share: Scalar,
+    commitment: Vec<Element>,
+}
+
+impl Model for SecretShare {
+    ghost Value = { specs.Share };
+    ghost SecretShare = {
+        λ identifier signing_share commitment.
+          record { identifier = identifier; signing_share = signing_share; commitment = commitment }
+    };
+}
+
+impl SecretShare {
+    pub fn new(identifier: Identifier, signing_share: Scalar, commitment: &[Element]) -> SecretShare
+        ensures {
+            result ≡ record { identifier = identifier; signing_share = signing_share; commitment = commitment.now }
+        }
+    {
+        let mut copy = Vec::new();
+        copy.extend_from_copies(commitment);
+        SecretShare { identifier, signing_share, commitment: copy }
+    }
+
+    pub fn identifier(&self) -> Identifier
+        ensures { result ≡ self.now.identifier }
+    {
+        self.identifier
+    }
+
+    pub fn signing_share(&self) -> Scalar
+        ensures { result ≡ self.now.signing_share }
+    {
+        self.signing_share
+    }
+
+    pub fn commitment(&self) -> &[Element]
+        ensures { result.now ≡ self.now.commitment }
+    {
+        &self.commitment
+    }
+
+    /// `SecretShare::verify`: the share is the polynomial's value at the identifier when the base point times it is
+    /// what the commitment gives there. Then the verifying share, and the group key, which is the first commitment.
+    pub fn verify(&self) -> Result<(Element, VerifyingKey), Error>
+        ensures { result ≡ specs.verify_secret_share self.now }
+    {
+        let f_result = Element::base_times(self.signing_share);
+        let result = evaluate_vss(self.identifier, &self.commitment);
+        if !f_result.equals(&result) {
+            return Err(Error::InvalidSecretShare { culprit: None });
+        }
+        if self.commitment.len() == 0 {
+            return Err(Error::MissingCommitment);
+        }
+        Ok((result, VerifyingKey { element: self.commitment[0] }))
+    }
+}
+
+/// What a participant keeps to sign
+#[derive(Clone, Copy)]
+pub struct KeyPackage {
+    identifier: Identifier,
+    signing_share: Scalar,
+    verifying_share: Element,
+    verifying_key: VerifyingKey,
+    min_signers: u16,
+}
+
+impl Model for KeyPackage {
+    ghost Value = { specs.Key };
+    ghost KeyPackage = {
+        λ identifier signing_share verifying_share verifying_key min_signers.
+          record {
+            identifier = identifier; signing_share = signing_share; verifying_share = verifying_share;
+            verifying_key = verifying_key; min_signers = min_signers
+          }
+    };
+}
+
+impl KeyPackage {
+    /// `KeyPackage::try_from(SecretShare)`, which checks the share
+    pub fn try_from(share: SecretShare) -> Result<KeyPackage, Error>
+        ensures { result ≡ specs.key_package share }
+    {
+        match share.verify() {
+            Ok((verifying_share, verifying_key)) => Ok(KeyPackage {
+                identifier: share.identifier,
+                signing_share: share.signing_share,
+                verifying_share,
+                verifying_key,
+                min_signers: (share.commitment.len() % 65536) as u16,
+            }),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn identifier(&self) -> Identifier
+        ensures { result ≡ self.now.identifier }
+    {
+        self.identifier
+    }
+
+    pub fn signing_share(&self) -> Scalar
+        ensures { result ≡ self.now.signing_share }
+    {
+        self.signing_share
+    }
+
+    pub fn verifying_share(&self) -> Element
+        ensures { result ≡ self.now.verifying_share }
+    {
+        self.verifying_share
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey
+        ensures { result ≡ self.now.verifying_key }
+    {
+        self.verifying_key
+    }
+
+    pub fn min_signers(&self) -> u16
+        ensures { result ≡ self.now.min_signers }
+    {
+        self.min_signers
+    }
+}
+
+/// The public keys: each participant's verifying share, the group key, and how many must sign
+#[derive(Drop)]
+pub struct PublicKeyPackage {
+    verifying_shares: Vec<(Identifier, Element)>,
+    verifying_key: VerifyingKey,
+    min_signers: Option<u16>,
+}
+
+impl Model for PublicKeyPackage {
+    ghost Value = { specs.Public };
+    ghost PublicKeyPackage = {
+        λ verifying_shares verifying_key min_signers.
+          record { verifying_shares = verifying_shares; verifying_key = verifying_key; min_signers = min_signers }
+    };
+}
+
+impl PublicKeyPackage {
+    /// The package of these verifying shares, inserted one after the other as into a `BTreeMap`
+    pub fn new(verifying_shares: &[(Identifier, Element)], verifying_key: VerifyingKey, min_signers: Option<u16>)
+        -> PublicKeyPackage
+        ensures {
+            result ≡ record {
+              verifying_shares = specs.from_list [] verifying_shares.now; verifying_key = verifying_key;
+              min_signers = min_signers
+            }
+        }
+    {
+        PublicKeyPackage { verifying_shares: crate::map::from_pairs(verifying_shares), verifying_key, min_signers }
+    }
+
+    pub fn verifying_shares(&self) -> &[(Identifier, Element)]
+        ensures { result.now ≡ self.now.verifying_shares }
+    {
+        &self.verifying_shares
+    }
+
+    pub fn verifying_key(&self) -> VerifyingKey
+        ensures { result ≡ self.now.verifying_key }
+    {
+        self.verifying_key
+    }
+
+    pub fn min_signers(&self) -> Option<u16>
+        ensures { result ≡ self.now.min_signers }
+    {
+        self.min_signers
+    }
+}
+
+/// `validate_num_of_signers`
+fn validate_num_of_signers(min_signers: u16, max_signers: u16) -> Option<Error>
+    ensures { result ≡ specs.signers_error min_signers max_signers }
+{
+    if min_signers < 2 {
+        return Some(Error::InvalidMinSigners);
+    }
+    if max_signers < 2 {
+        return Some(Error::InvalidMaxSigners);
+    }
+    if min_signers > max_signers {
+        return Some(Error::InvalidMinSigners);
+    }
+    None
+}
+
+/// Whether the identifier is in the list
+fn has(x: Identifier, ids: &[Identifier]) -> bool
+    ensures { result ≡ specs.has x ids.now }
+{
+    for y in ids {
+        if y.equals(&x) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether an identifier comes twice
+fn repeats(ids: &[Identifier]) -> bool
+    ensures { result ≡ specs.repeats ids.now }
+{
+    let mut i = 0;
+    while i < ids.len() {
+        if has(ids[i], &ids[i + 1..]) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+/// 1, 2, ..., n
+fn default_identifiers(n: u16) -> Vec<Identifier>
+    ensures { result ≡ specs.default_identifiers n }
+{
+    let mut ids = Vec::new();
+    let mut i: u16 = 0;
+    while i < n {
+        i += 1;
+        ids.push(Identifier::from_u16_nonzero(i));
+    }
+    ids
+}
+
+/// `evaluate_polynomial`, by Horner's rule from the highest coefficient
+pub fn evaluate_polynomial(x: Identifier, coefficients: &[Scalar]) -> Scalar
+    requires { 0 < length coefficients.now }
+    ensures { result ≡ eval specs.order coefficients.now x }
+{
+    let x = x.to_scalar();
+    let mut value = Scalar::zero();
+    let mut j = coefficients.len();
+    while j > 1 {
+        j -= 1;
+        value = x.mul(coefficients[j].add(value));
+    }
+    coefficients[0].add(value)
+}
+
+/// `evaluate_vss`: the commitments times the powers of the identifier, added up. Everything here is public.
+pub fn evaluate_vss(x: Identifier, commitment: &[Element]) -> Element
+    ensures { result ≡ specs.evaluate_vss x commitment.now }
+{
+    let x = x.to_scalar();
+    let mut power = Scalar::one();
+    let mut sum = Element::identity();
+    for c in commitment {
+        sum = sum.add(c.times_vartime(power));
+        power = x.mul(power);
+    }
+    sum
+}
+
+/// The commitment to the polynomial: the base point times each coefficient
+fn commit_to(coefficients: &[Scalar]) -> Vec<Element>
+    ensures { result ≡ specs.vss_commitment coefficients.now }
+{
+    let mut commitment = Vec::new();
+    for &c in coefficients {
+        commitment.push(Element::base_times(c));
+    }
+    commitment
+}
+
+/// `split` with the coefficients that it would draw, the constant left out; `identifiers` is `None` for the default
+/// ones, 1 to `max_signers`. The secret shares and the verifying shares are maps in the order of the identifiers.
+/// The coefficients and the shares are secrets: making them has no branch on them.
+pub fn split_with_coefficients(
+    key: &SigningKey,
+    coefficients: &[Scalar],
+    max_signers: u16,
+    min_signers: u16,
+    identifiers: Option<&[Identifier]>,
+) -> Result<(Vec<(Identifier, SecretShare)>, PublicKeyPackage), Error>
+    ensures {
+        result ≡ specs.split key.now coefficients.now max_signers min_signers
+          (elim identifiers [ | None ↦ None | Some ids ↦ Some ids.now ])
+    }
+{
+    if let Some(e) = validate_num_of_signers(min_signers, max_signers) {
+        return Err(e);
+    }
+    if let Some(ids) = identifiers {
+        if ids.len() != max_signers as usize {
+            return Err(Error::IncorrectNumberOfIdentifiers);
+        }
+    }
+    if coefficients.len() != min_signers as usize - 1 {
+        return Err(Error::InvalidCoefficients);
+    }
+    let ids = match identifiers {
+        Some(ids) => {
+            let mut copy = Vec::new();
+            copy.extend_from_copies(ids);
+            copy
+        }
+        None => default_identifiers(max_signers),
+    };
+    if repeats(&ids) {
+        return Err(Error::DuplicatedIdentifier);
+    }
+    let mut polynomial = Vec::new();
+    polynomial.push(key.scalar);
+    polynomial.extend_from_copies(coefficients);
+    let commitment = commit_to(&polynomial);
+    let mut shares = Vec::new();
+    let mut verifying_shares = Vec::new();
+    for &id in ids.iter() {
+        let signing_share = evaluate_polynomial(id, &polynomial);
+        insert(&mut verifying_shares, id, Element::base_times(signing_share));
+        insert(&mut shares, id, SecretShare::new(id, signing_share, &commitment));
+    }
+    let public = PublicKeyPackage {
+        verifying_shares,
+        verifying_key: VerifyingKey { element: Element::base_times(key.scalar) },
+        min_signers: Some(min_signers),
+    };
+    Ok((shares, public))
+}
+
+/// `split`: the coefficients from the system's generator
+#[partial]
+#[unconfined]
+pub fn split(key: &SigningKey, max_signers: u16, min_signers: u16, identifiers: Option<&[Identifier]>)
+    -> Result<(Vec<(Identifier, SecretShare)>, PublicKeyPackage), Error>
+{
+    let mut coefficients = Vec::new();
+    if min_signers >= 2 && max_signers >= 2 && min_signers <= max_signers {
+        let mut i = 1;
+        while i < min_signers {
+            coefficients.push(random_scalar());
+            i += 1;
+        }
+    }
+    split_with_coefficients(key, &coefficients, max_signers, min_signers, identifiers)
+}
+
+/// `generate_with_dealer`: a random secret, split
+#[partial]
+#[unconfined]
+pub fn generate_with_dealer(max_signers: u16, min_signers: u16, identifiers: Option<&[Identifier]>)
+    -> Result<(Vec<(Identifier, SecretShare)>, PublicKeyPackage), Error>
+{
+    let key = SigningKey::new();
+    split(&key, max_signers, min_signers, identifiers)
+}

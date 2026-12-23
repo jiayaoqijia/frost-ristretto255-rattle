@@ -1,0 +1,101 @@
+-- Copyright 2026 The getrandom-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Calls
+pub mod Examples
+
+from Rattle.core.specs.Lemmas.Auto use auto
+from Rattle.getrandom.crate.needs use
+    linux_raw-fill_inner-io-getrandom-answer-always-goal, linux_raw-fill_inner-io-loop-answer-init-goal,
+    linux_raw-fill_inner-io-loop-answer-preserved-goal,
+    linux_raw-fill_inner-io-returns-then-answer-eq0-goal, linux_raw-fill_inner-io-returns-then-answer-ne-goal,
+    linux_raw-fill_inner-io-returns-then-count-room-goal, linux_raw-fill_inner-io-returns-then-is_empty-goal
+from Rattle.getrandom.crate.proofs.Calls use
+    Inv, asking, continues, fails_other, fails_over, fails_zero, fills, retries
+from Rattle.getrandom.specs use none_yet
+from RattleStatements.Proofs.OwnCalls use own_steps
+from native.List use length, take
+from std.List use [], append-nil, append_assoc, ◌++◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, subst, sym, ◌∙◌, ◌≡◌
+
+pub ruleset default_tactic = (auto, append-nil, append_assoc)
+
+pub linux_raw-fill_inner-io-loop-answer-init {𝓁} : linux_raw-fill_inner-io-loop-answer-init-goal {𝓁}
+linux_raw-fill_inner-io-loop-answer-init known = ([], append-nil known.io.old, none_yet, refl, known.requires.plain)
+
+pub linux_raw-fill_inner-io-getrandom-answer-always {𝓁} : linux_raw-fill_inner-io-getrandom-answer-always-goal {𝓁}
+linux_raw-fill_inner-io-getrandom-answer-always known =
+    own_steps λ now made. asking _ _ _ now _ _ _ known.loop-answer.invariant made
+
+pub linux_raw-fill_inner-io-returns-then-count-room {𝓁} : linux_raw-fill_inner-io-returns-then-count-room-goal {𝓁}
+linux_raw-fill_inner-io-returns-then-count-room known =
+    let (made, gave) = known.getrandom-answer.ensures.io in
+    record {
+      plain = tt;
+      io = fails_over _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave known.count.result
+          known.if-answer-gt0.is known.count.is (omega only (known.if-count-room.is, known.len-room.ensures.value))
+          known.borrow-getrandom.length;
+    }
+
+pub linux_raw-fill_inner-io-returns-then-answer-eq0 {𝓁} : linux_raw-fill_inner-io-returns-then-answer-eq0-goal {𝓁}
+linux_raw-fill_inner-io-returns-then-answer-eq0 known =
+    let (made, gave) = known.getrandom-answer.ensures.io in
+    record {
+      plain = tt;
+      io = fails_zero _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave known.if-answer-eq0.is;
+    }
+
+pub linux_raw-fill_inner-io-returns-then-answer-ne {𝓁} : linux_raw-fill_inner-io-returns-then-answer-ne-goal {𝓁}
+linux_raw-fill_inner-io-returns-then-answer-ne known =
+    let (made, gave) = known.getrandom-answer.ensures.io in
+    record {
+      plain = tt;
+      io = fails_other _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave known.from_answer.result
+          known.if-answer-gt0.is known.if-answer-eq0.is known.if-answer-ne.is known.from_answer.ensures.value;
+    }
+
+pub linux_raw-fill_inner-io-returns-then-is_empty {𝓁} : linux_raw-fill_inner-io-returns-then-is_empty-goal {𝓁}
+linux_raw-fill_inner-io-returns-then-is_empty known =
+    let (made, gave) = known.getrandom-answer.ensures.io in
+    let split = known.split_at_mut-rest in
+    let count = known.count.result in
+    let new = known.borrow-getrandom.new in
+    let rest_is : known.loop-answer.rest.new ≡ take count new ++ known.borrow-rest.new =
+      cc only (known.end-rest, split.ensures.writes_back, known.end-value-field-0, split.ensures.front,
+        known.end-value-field-1) in
+    record {
+      plain = tt;
+      io = fills _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave count known.borrow-rest.new
+          known.if-answer-gt0.is known.count.is rest_is (known.end-rest-2 ∙ split.ensures.rest)
+          (grind only (known.is_empty.ensures.value, known.if-is_empty.is, ap length known.end-rest-2))
+          (omega only (known.if-count-room.is, known.len-room.ensures.value)) known.borrow-getrandom.length;
+    }
+
+pub linux_raw-fill_inner-io-loop-answer-preserved {𝓁} : linux_raw-fill_inner-io-loop-answer-preserved-goal {𝓁}
+linux_raw-fill_inner-io-loop-answer-preserved known =
+    let (made, gave) = known.getrandom-answer.ensures.io in
+    let new = known.borrow-getrandom.new in
+    let size = length known.args.dest.old in
+    elim known.if-answer-gt0.branch [
+      | inl way ↦
+          let split = way.split_at_mut-rest in
+          let count = way.count.result in
+          let rest_is : known.loop-answer.rest.new ≡ take count new ++ way.borrow-rest.new =
+            cc only (way.end-rest, split.ensures.writes_back, way.end-value-field-0, split.ensures.front,
+              way.end-value-field-1) in
+          subst (λ rest. Inv size known.io.old known.getrandom-answer.io known.args.dest.new rest.old rest.new)
+            (sym way.rest-is)
+            (continues _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave count split.result.1.old
+              way.borrow-rest.new way.if-answer-gt0.is way.count.is rest_is split.ensures.rest
+              (grind only (way.is_empty.ensures.value, way.if-is_empty.is))
+              (omega only (way.if-count-room.is, way.len-room.ensures.value)) known.borrow-getrandom.length)
+      | inr way ↦
+          subst (λ rest. Inv size known.io.old known.getrandom-answer.io known.args.dest.new rest.old rest.new)
+            (sym way.rest-is)
+            (retries _ _ _ _ _ _ _ _ _ known.loop-answer.invariant made gave way.if-answer-ne.is
+              known.borrow-getrandom.length)
+    ]

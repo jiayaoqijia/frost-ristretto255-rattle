@@ -1,0 +1,531 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- Correctness of FROST (RFC 9591): the signature that honest signers make together is accepted by `verify` with the
+-- group key. The group law comes from the Ristretto package, so the theorem assumes nothing about the curve.
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.field.specs use IsPrime, minus, over, plus, times
+from Rattle.field.specs.Lemmas.Division use plus-below, times-below, times-comm, times-nothing
+from Rattle.frost_ristretto255.specs.Lemmas.Polynomials use eval-below
+from Rattle.field.specs.Lemmas.Ring use ring, var
+from native.Nat use mod-eq_of_lt
+from Rattle.frost_ristretto255.specs use
+    Commitments, Error, Key, Nonces, Package, Public, Signature, add, aggregate, all_known, commitment_share, has_key,
+    element_bytes, same, share_holds, verify_signature_share, Share, evaluate_vss, share_pairs, verify_secret_share,
+    vss_commitment, vss_sum, binding_error, binding_factor, binding_prefix, bindings,
+    challenge, challenge_error, commit, denominator, difference, group_commitment, group_commitment_error, has,
+    has_identity, hidings, is_identity, keys, lagrange, lagrange_error, lookup, mul, numerator, order, others,
+    same_commitments, share_of, sign, signed, sum_shares, times_base, verify
+from Rattle.frost_ristretto255.specs.Lemmas.Order use order-prime
+from Rattle.frost_ristretto255.specs.Lemmas.Polynomials use combined, sum-ext
+from Rattle.frost_ristretto255.specs.Shamir use Below, Distinct, basis, differences, eval, interpolated, product, sum_to, without
+from Rattle.ristretto.specs use mul as fmul, add as fadd, sub as fsub, p, power
+from Rattle.ristretto.specs.Lemmas.Ristretto use i-value
+from Rattle.core.specs.Lemmas.Text.Pattern use text_eq-eq
+from Rattle.ristretto.specs.Lemmas.Curve use
+    Fine, Spot, join, join-associative, join-commutative, join-fine, join-opposite, join-zero, opposite, opposite-fine,
+    zero-fine, zero_spot
+from Rattle.ristretto.specs.Lemmas.Multiples use mult, mult-add, mult-fine, mult-mult
+from Rattle.ristretto.specs.Lemmas.Signing use base-fine, base-mod, base_spot
+from RattleGenerated.Prelude use Err, Ok, Result, cond, eqb, ltb, ⊤
+from native.List use get_or, length
+from std.Bool use Bool, false, true, ◌&&◌, ◌||◌
+from std.List use List, [], ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ap, ap₂, refl, subst, sym, ◌∙◌, ◌≡◌
+
+-- ---- Multiples of the base point
+
+pub base-times-fine : (n : ℕ) → Fine (times_base n)
+base-times-fine n = mult-fine n base_spot base-fine
+
+pub base-plus : (a b : ℕ) → times_base (plus order a b) ≡ join (times_base a) (times_base b)
+unfolding plus
+base-plus a b = base-mod (a + b) ∙ mult-add a b base_spot base-fine
+
+pub base-times : (a b : ℕ) → times_base (times order a b) ≡ mult a (times_base b)
+unfolding times
+base-times a b = base-mod (a * b) ∙ sym (mult-mult a b base_spot base-fine)
+
+pub power-zero : power 0 ((p - 5) / 8) ≡ 0
+unfolding power
+power-zero = refl
+
+-- The identity encodes to 32 zero bytes, which is what `is_identity` looks for.
+pub zero-identity : is_identity zero_spot ≡ true
+unfolding fmul fadd fsub
+zero-identity = rw (i-value, power-zero) refl
+
+-- ---- What a share that `sign` gives says
+
+pub record Signed (pkg : Package) (n : Nonces) (k : Key) (z : ℕ) : Type 0 where
+  pub enough : ltb (length pkg.commitments) k.min_signers ≡ false
+  pub found : (c : Commitments) × (lookup k.identifier pkg.commitments ≡ some c)
+  pub binding-fine : binding_error k.verifying_key pkg.commitments ≡ none
+  pub group-fine : has_identity pkg.commitments ≡ false
+  pub lagrange-fine : lagrange_error (keys pkg.commitments) k.identifier ≡ none
+  pub challenge-fine :
+    challenge_error (group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments)
+      k.verifying_key ≡ none
+  pub value :
+    z ≡ share_of n.hiding n.binding (binding_factor (binding_prefix k.verifying_key pkg.message pkg.commitments) k.identifier)
+      (lagrange (keys pkg.commitments) k.identifier) k.signing_share
+      (challenge (group_commitment (binding_prefix k.verifying_key pkg.message pkg.commitments) pkg.commitments)
+        k.verifying_key pkg.message)
+
+pub found-of : (pkg : Package) (n : Nonces) (k : Key) (z : ℕ) → sign pkg n k ≡ Ok z
+    → (o : Option Commitments) → lookup k.identifier pkg.commitments ≡ o
+    → (c : Commitments) × (lookup k.identifier pkg.commitments ≡ some c)
+found-of pkg n k z ok none e = absurd (grind_qf (ok, e))
+found-of pkg n k z ok (some c) e = (c, e)
+
+pub signed-is : (pkg : Package) (n : Nonces) (k : Key) (z : ℕ) → sign pkg n k ≡ Ok z → Signed pkg n k z
+signed-is pkg n k z ok =
+    record {
+      enough = grind_qf (ok); found = found-of pkg n k z ok (lookup k.identifier pkg.commitments) refl; binding-fine = grind_qf (ok); group-fine = grind_qf (ok); lagrange-fine = grind_qf (ok);
+      challenge-fine = grind_qf (ok); value = grind_qf (ok)
+    }
+
+-- ---- Sums over the signers
+
+-- g of each identifier, added up from the last
+abbrev pub total : (ℕ → ℕ) → List ℕ → ℕ
+total g [] = 0
+total g (x ∷ xs) = plus order (g x) (total g xs)
+
+abbrev pub values : (ℕ → ℕ) → List ℕ → List ℕ
+values g [] = []
+values g (x ∷ xs) = g x ∷ values g xs
+
+-- The pairs of each identifier and its share, which `aggregate` adds up
+abbrev pub shares_of : (ℕ → ℕ) → List ℕ → List (ℕ × ℕ)
+shares_of g [] = []
+shares_of g (x ∷ xs) = (x, g x) ∷ shares_of g xs
+
+pub large : 1 < order
+large = omega
+
+pub total-below : (g : ℕ → ℕ) (xs : List ℕ) → total g xs < order
+total-below g [] = omega
+total-below g (x ∷ xs) = plus-below order (g x) (total g xs) large
+
+pub sum_shares-total : (g : ℕ → ℕ) (xs : List ℕ) (acc : ℕ) → acc < order
+    → sum_shares (shares_of g xs) acc ≡ plus order acc (total g xs)
+unfolding plus
+sum_shares-total g [] acc small =
+    let e : acc + 0 ≡ acc = omega in
+    sym (ap (λ a. a % order) e ∙ mod-eq_of_lt small)
+sum_shares-total g (x ∷ xs) acc small =
+    sum_shares-total g xs (plus order acc (g x)) (plus-below order acc (g x) large)
+      ∙ ring large (reify var) refl
+
+-- ---- The group commitment of honest commitments
+
+abbrev pub Each : (ℕ × Commitments → Type 0) → List (ℕ × Commitments) → Type 0
+Each P [] = ⊤
+Each P (e ∷ es) = P e × Each P es
+
+-- The commitments of e are those of its nonces D and E.
+abbrev pub Honest : (D E : ℕ → ℕ) → ℕ × Commitments → Type 0
+Honest D E e = (e.1.hiding ≡ times_base (D e.0)) × (e.1.binding ≡ times_base (E e.0))
+
+pub base-zero : times_base 0 ≡ zero_spot
+unfolding mult
+base-zero = refl
+
+pub join-zero-right : (a : Spot) → Fine a → join a zero_spot ≡ a
+join-zero-right a f = join-commutative a zero_spot ∙ join-zero a f
+
+-- acc + a + tb t is acc + tb (a + t) when a = tb x.
+pub step-in : (acc : Spot) (x t : ℕ) → Fine acc
+    → join (join acc (times_base x)) (times_base t) ≡ join acc (times_base (plus order x t))
+step-in acc x t f =
+    join-associative acc (times_base x) (times_base t) f (base-times-fine x) (base-times-fine t)
+      ∙ ap (join acc) (sym (base-plus x t))
+
+pub hidings-total : (D E : ℕ → ℕ) (l : List (ℕ × Commitments)) → Each (Honest D E) l → (acc : Spot) → Fine acc
+    → hidings l acc ≡ join acc (times_base (total D (keys l)))
+hidings-total D E [] h acc f = sym (ap (join acc) base-zero ∙ join-zero-right acc f)
+hidings-total D E (e ∷ es) h acc f =
+    let next = join acc (times_base (D e.0)) in
+    let fine : Fine next = join-fine acc (times_base (D e.0)) f (base-times-fine (D e.0)) in
+    ap (λ a. hidings es (join acc a)) h.0.0 ∙ hidings-total D E es h.1 next fine ∙ step-in acc (D e.0) _ f
+
+pub bindings-total : (D E : ℕ → ℕ) (prefix : List ℕ) (l : List (ℕ × Commitments)) → Each (Honest D E) l
+    → (acc : Spot) → Fine acc
+    → bindings prefix l acc ≡ join acc (times_base (total (λ x. times order (binding_factor prefix x) (E x)) (keys l)))
+bindings-total D E prefix [] h acc f = sym (ap (join acc) base-zero ∙ join-zero-right acc f)
+bindings-total D E prefix (e ∷ es) h acc f =
+    let rho = binding_factor prefix e.0 in
+    let part = times order rho (E e.0) in
+    let is : mult rho e.1.binding ≡ times_base part = ap (mult rho) h.0.1 ∙ sym (base-times rho (E e.0)) in
+    let next = join acc (times_base part) in
+    let fine : Fine next = join-fine acc (times_base part) f (base-times-fine part) in
+    ap (λ a. bindings prefix es (join acc a)) is ∙ bindings-total D E prefix es h.1 next fine ∙ step-in acc part _ f
+
+pub group-total : (D E : ℕ → ℕ) (prefix : List ℕ) (l : List (ℕ × Commitments)) → Each (Honest D E) l
+    → group_commitment prefix l
+      ≡ times_base (plus order (total D (keys l)) (total (λ x. times order (binding_factor prefix x) (E x)) (keys l)))
+group-total D E prefix l h =
+    let a = total D (keys l) in
+    let b = total (λ x. times order (binding_factor prefix x) (E x)) (keys l) in
+    ap₂ join (hidings-total D E l h zero_spot zero-fine ∙ join-zero (times_base a) (base-times-fine a))
+      (bindings-total D E prefix l h zero_spot zero-fine ∙ join-zero (times_base b) (base-times-fine b))
+      ∙ sym (base-plus a b)
+
+-- ---- The shares, added up
+
+pub total-ext : (g h : ℕ → ℕ) (xs : List ℕ) → ((x : ℕ) → g x ≡ h x) → total g xs ≡ total h xs
+total-ext g h [] same = refl
+total-ext g h (x ∷ xs) same = ap₂ (plus order) (same x) (total-ext g h xs same)
+
+-- Each z = d + e rho + lambda s c, so their sum is that of the d, plus that of the e rho, plus c times that of the
+-- lambda s.
+pub total-shares : (D E rho lambda S : ℕ → ℕ) (c : ℕ) (xs : List ℕ)
+    → total (λ x. share_of (D x) (E x) (rho x) (lambda x) (S x) c) xs
+      ≡ plus order (plus order (total D xs) (total (λ x. times order (rho x) (E x)) xs))
+          (times order (total (λ x. times order (lambda x) (S x)) xs) c)
+unfolding plus times
+total-shares D E rho lambda S c [] = grind
+total-shares D E rho lambda S c (x ∷ xs) =
+    ap (plus order (share_of (D x) (E x) (rho x) (lambda x) (S x) c)) (total-shares D E rho lambda S c xs)
+      ∙ ring large (reify var) refl
+
+-- ---- Lagrange coefficients are those of the interpolation
+
+pub bool-false : (b : Bool) → (b ≡ true → ⊥) → b ≡ false
+bool-false true nah = absurd (nah refl)
+bool-false false nah = refl
+
+pub has-index : (x : ℕ) (ys : List ℕ) → has x ys ≡ true → (j : ℕ) × (j < length ys) × (get_or ys j 0 ≡ x)
+has-index x [] h = absurd (cc h)
+has-index x (y ∷ ys) h = go (eqb y x) refl (has-index x ys)
+  where
+    go : (b : Bool) → eqb y x ≡ b → (has x ys ≡ true → (j : ℕ) × (j < length ys) × (get_or ys j 0 ≡ x))
+      → (j : ℕ) × (j < length (y ∷ ys)) × (get_or (y ∷ ys) j 0 ≡ x)
+    go true e rec = (0, omega, grind (e))
+    go false e rec =
+      let rest = rec (grind (h, e)) in
+      (suc rest.0, omega (rest.1), rest.2)
+
+pub others-absent : (x : ℕ) (ys : List ℕ) → has x ys ≡ false → others x ys ≡ ys
+others-absent x [] h = refl
+others-absent x (y ∷ ys) h =
+    let no : eqb y x ≡ false = grind (h) in
+    let rest : has x ys ≡ false = grind (h) in
+    rw (no, others-absent x ys rest) refl
+
+pub distinct-tail : (y : ℕ) (ys : List ℕ) → Distinct (y ∷ ys) → Distinct ys
+distinct-tail y ys apart i j li lj e = grind (apart (suc i) (suc j) (omega li) (omega lj) e)
+
+pub distinct-head : (y : ℕ) (ys : List ℕ) → Distinct (y ∷ ys) → has y ys ≡ false
+distinct-head y ys apart =
+    bool-false (has y ys) λ h.
+      let at = has-index y ys h in
+      absurd (cc (apart 0 (suc at.0) omega (omega at.1) (sym at.2)))
+
+pub others-without : (xs : List ℕ) (i : ℕ) → Distinct xs → i < length xs → others (get_or xs i 0) xs ≡ without xs i
+others-without [] i apart inside = refl
+others-without (y ∷ ys) zero apart inside =
+    let same : eqb y y ≡ true = grind in
+    rw same (others-absent y ys (distinct-head y ys apart))
+others-without (y ∷ ys) (suc j) apart inside =
+    let x = get_or ys j 0 in
+    let differ : eqb y x ≡ false =
+      bool-false (eqb y x) λ e. absurd (cc (apart 0 (suc j) omega inside (grind (e)))) in
+    rw differ (ap (λ r. y ∷ r) (others-without ys j (distinct-tail y ys apart) (omega inside)))
+
+pub basis-is : (xs : List ℕ) (i : ℕ) → Distinct xs → i < length xs → basis order xs i ≡ lagrange xs (get_or xs i 0)
+basis-is xs i apart inside = rw (others-without xs i apart inside) refl
+
+pub sum_to-shift : (p n : ℕ) (f : ℕ → ℕ) → 1 < p → sum_to p (suc n) f ≡ plus p (f 0) (sum_to p n (λ i. f (suc i)))
+sum_to-shift p zero f big = ring big (reify var) refl
+sum_to-shift p (suc m) f big =
+    ap (λ s. plus p s (f (suc m))) (sum_to-shift p m f big) ∙ ring big (reify var) refl
+
+pub sum_to-list : (G : ℕ → ℕ) (l : List ℕ) → sum_to order (length l) (λ i. G (get_or l i 0)) ≡ total G l
+sum_to-list G [] = refl
+sum_to-list G (x ∷ xs) = sum_to-shift order (length xs) _ large ∙ ap (plus order (G x)) (sum_to-list G xs)
+
+pub get-values : (g : ℕ → ℕ) (xs : List ℕ) (i : ℕ) → i < length xs → get_or (values g xs) i 0 ≡ g (get_or xs i 0)
+get-values g [] i inside = absurd (omega inside)
+get-values g (x ∷ xs) zero inside = refl
+get-values g (x ∷ xs) (suc i) inside = get-values g xs i (omega inside)
+
+-- The lambda s add up to f(0), for enough different identifiers below the order and shares on f.
+pub interpolates : (f xs : List ℕ) → length f ≤ length xs → Distinct xs → Below order xs
+    → total (λ x. times order (lagrange xs x) (eval order f x)) xs ≡ eval order f 0
+interpolates f xs short apart below =
+    let S = eval order f in
+    let ys = values S xs in
+    let G : ℕ → ℕ = λ x. times order (S x) (lagrange xs x) in
+    let flip = total-ext (λ x. times order (lagrange xs x) (S x)) G xs (λ x. times-comm order (lagrange xs x) (S x)) in
+    let each : (i : ℕ) → i < length xs
+        → times order (get_or ys i 0) (basis order xs i) ≡ G (get_or xs i 0) = λ i inside.
+      ap₂ (times order) (get-values S xs i inside) (basis-is xs i apart inside) in
+    let sums : interpolated order xs ys ≡ total G xs = sum-ext order (length xs) _ _ each ∙ sum_to-list G xs in
+    flip ∙ sym sums ∙ combined order order-prime f xs ys short apart below (λ i inside. get-values S xs i inside)
+
+-- ---- The theorem
+
+pub each-map : (P Q : ℕ × Commitments → Type 0) (l : List (ℕ × Commitments)) → ((e : ℕ × Commitments) → P e → Q e)
+    → Each P l → Each Q l
+each-map P Q [] f h = tt
+each-map P Q (e ∷ es) f h = (f e h.0, each-map P Q es f h.1)
+
+pub total-on : (g h : ℕ → ℕ) (l : List (ℕ × Commitments)) → Each (λ e. g e.0 ≡ h e.0) l
+    → total g (keys l) ≡ total h (keys l)
+total-on g h [] same = refl
+total-on g h (e ∷ es) same = ap₂ (plus order) same.0 (total-on g h es same.1)
+
+pub keys-length : (l : List (ℕ × Commitments)) → length (keys l) ≡ length l
+keys-length [] = refl
+keys-length (e ∷ es) = ap suc (keys-length es)
+
+pub plus-zero-left : (t : ℕ) → t < order → plus order 0 t ≡ t
+unfolding plus
+plus-zero-left t small =
+    let e : 0 + t ≡ t = omega in
+    ap (λ a. a % order) e ∙ mod-eq_of_lt small
+
+pub first : (P : ℕ × Commitments → Type 0) (l : List (ℕ × Commitments)) → 0 < length l → Each P l
+    → (e : ℕ × Commitments) × P e
+first P [] full h = absurd (omega full)
+first P (e ∷ es) full h = (e, h.0)
+
+-- R + X - X - R is the identity.
+pub cancel : (R X : Spot) → Fine R → Fine X → join (join (join R X) (opposite X)) (opposite R) ≡ zero_spot
+cancel R X fr fx =
+    ap (λ a. join a (opposite R)) (join-associative R X (opposite X) fr fx (opposite-fine X fx))
+      ∙ ap (λ a. join (join R a) (opposite R)) (join-opposite X fx)
+      ∙ ap (λ a. join a (opposite R)) (join-zero-right R fr)
+      ∙ join-opposite R fr
+
+-- What honest signers have: a dealer's polynomial f, whose value at 0 is the group's secret key; for each identifier
+-- x, nonces N x and a key package K x from the dealer; and a signing package whose commitments are those of the
+-- nonces, at enough different identifiers below the order.
+pub record Honest-signing (f : List ℕ) (pkg : Package) (N : ℕ → Nonces) (K : ℕ → Key) : Type 0 where
+  pub enough : length f ≤ length pkg.commitments
+  pub some-signer : 0 < length f
+  pub apart : Distinct (keys pkg.commitments)
+  pub below : Below order (keys pkg.commitments)
+  pub committed : Each (Honest (λ x. (N x).hiding) (λ x. (N x).binding)) pkg.commitments
+  pub identifier : (x : ℕ) → (K x).identifier ≡ x
+  pub share : (x : ℕ) → (K x).signing_share ≡ eval order f x
+  pub group-key : (x : ℕ) → (K x).verifying_key ≡ times_base (eval order f 0)
+
+-- The signature that `aggregate` makes from the shares
+abbrev pub signature_of : Spot → Package → List (ℕ × ℕ) → Signature
+signature_of A pkg ss =
+    record { R = group_commitment (binding_prefix A pkg.message pkg.commitments) pkg.commitments; z = sum_shares ss 0 }
+
+-- If each honest signer's `sign` gives a share, the sum of the shares is a signature that `verify` accepts with the
+-- group key.
+pub honest-verifies : (f : List ℕ) (pkg : Package) (N : ℕ → Nonces) (K : ℕ → Key) (Z : ℕ → ℕ)
+    → Honest-signing f pkg N K
+    → Each (λ e. sign pkg (N e.0) (K e.0) ≡ Ok (Z e.0)) pkg.commitments
+    → let A = times_base (eval order f 0) in
+      verify A pkg.message (signature_of A pkg (shares_of Z (keys pkg.commitments))) ≡ Ok tt
+honest-verifies f pkg N K Z h signs =
+    let cs = pkg.commitments in
+    let xs = keys cs in
+    let k = eval order f 0 in
+    let A = times_base k in
+    let m = pkg.message in
+    let prefix = binding_prefix A m cs in
+    let R = group_commitment prefix cs in
+    let c = challenge R A m in
+    let D : ℕ → ℕ = λ x. (N x).hiding in
+    let E : ℕ → ℕ = λ x. (N x).binding in
+    let rho : ℕ → ℕ = binding_factor prefix in
+    let lambda : ℕ → ℕ = lagrange xs in
+    let S : ℕ → ℕ = eval order f in
+    let fixed : (x : ℕ) → Signed pkg (N x) (K x) (Z x) → Z x ≡ share_of (D x) (E x) (rho x) (lambda x) (S x) c =
+      λ x s. rw (h.identifier x, h.share x, h.group-key x) at s.value in
+    let each : Each (λ e. Z e.0 ≡ share_of (D e.0) (E e.0) (rho e.0) (lambda e.0) (S e.0) c) cs =
+      each-map _ _ cs (λ e ok. fixed e.0 (signed-is pkg (N e.0) (K e.0) (Z e.0) ok)) signs in
+    let enough : length f ≤ length xs = subst (λ n. length f ≤ n) (sym (keys-length cs)) h.enough in
+    let TR = plus order (total D xs) (total (λ x. times order (rho x) (E x)) xs) in
+    let z-is : sum_shares (shares_of Z xs) 0 ≡ plus order TR (times order k c) =
+      sum_shares-total Z xs 0 omega
+        ∙ plus-zero-left (total Z xs) (total-below Z xs)
+        ∙ total-on Z _ cs each
+        ∙ total-shares D E rho lambda S c xs
+        ∙ ap (λ t. plus order TR (times order t c)) (interpolates f xs enough h.apart h.below) in
+    let R-is : R ≡ times_base TR = group-total D E prefix cs h.committed in
+    let X = times_base (times order k c) in
+    let cA : mult c A ≡ X = sym (base-times c k) ∙ ap times_base (times-comm order c k) in
+    let zero : difference A c (signature_of A pkg (shares_of Z xs)) ≡ zero_spot =
+      rw (z-is, base-plus TR (times order k c), cA, ← R-is) (cancel R X (subst Fine (sym R-is) (base-times-fine TR)) (base-times-fine _)) in
+    let one = first _ cs (omega (h.enough, h.some-signer)) signs in
+    let x = one.0.0 in
+    let ce : challenge_error R A ≡ none =
+      rw (h.group-key x) at (signed-is pkg (N x) (K x) (Z x) one.1).challenge-fine in
+    rw (ce, zero, zero-identity) refl
+
+-- ---- The same through `aggregate`
+
+pub has_key-shares : (Z : ℕ → ℕ) (x : ℕ) (ys : List ℕ) → has x ys ≡ true → has_key x (shares_of Z ys) ≡ true
+has_key-shares Z x [] h = h
+has_key-shares Z x (y ∷ ys) h = go (eqb y x) refl (has_key-shares Z x ys)
+  where
+    go : (b : Bool) → eqb y x ≡ b → (has x ys ≡ true → has_key x (shares_of Z ys) ≡ true)
+      → has_key x (shares_of Z (y ∷ ys)) ≡ true
+    go true e rec = grind (e)
+    go false e rec = grind (rec (grind (h, e)))
+
+pub each-member : (l : List (ℕ × Commitments)) → Each (λ e. has e.0 (keys l) ≡ true) l
+each-member [] = tt
+each-member (e ∷ es) =
+    (grind, each-map _ _ es (λ d h. grind (h)) (each-member es))
+
+pub all_known-each : (l : List (ℕ × Commitments)) (ss : List (ℕ × ℕ)) (vs : List (ℕ × Spot))
+    → Each (λ e. has_key e.0 ss ≡ true) l → Each (λ e. has_key e.0 vs ≡ true) l → all_known l ss vs ≡ true
+all_known-each [] ss vs hs hv = refl
+all_known-each (e ∷ es) ss vs hs hv = rw (hs.0, hv.0, all_known-each es ss vs hs.1 hv.1) refl
+
+pub shares-length : (Z : ℕ → ℕ) (ys : List ℕ) → length (shares_of Z ys) ≡ length ys
+shares-length Z [] = refl
+shares-length Z (y ∷ ys) = ap suc (shares-length Z ys)
+
+-- With the dealer's public key package, `aggregate` gives that signature.
+pub honest-aggregates : (f : List ℕ) (pkg : Package) (N : ℕ → Nonces) (K : ℕ → Key) (Z : ℕ → ℕ) (pk : Public)
+    → Honest-signing f pkg N K
+    → Each (λ e. sign pkg (N e.0) (K e.0) ≡ Ok (Z e.0)) pkg.commitments
+    → pk.verifying_key ≡ times_base (eval order f 0)
+    → pk.min_signers ≡ some (length f)
+    → Each (λ e. has_key e.0 pk.verifying_shares ≡ true) pkg.commitments
+    → let A = times_base (eval order f 0) in
+      let ss = shares_of Z (keys pkg.commitments) in
+      aggregate pkg ss pk ≡ Ok (signature_of A pkg ss)
+honest-aggregates f pkg N K Z pk h signs key t known =
+    let cs = pkg.commitments in
+    let xs = keys cs in
+    let ss = shares_of Z xs in
+    let A = times_base (eval order f 0) in
+    let one = first _ cs (omega (h.enough, h.some-signer)) signs in
+    let x = one.0.0 in
+    let s = signed-is pkg (N x) (K x) (Z x) one.1 in
+    let be : binding_error A cs ≡ none = rw (h.group-key x) at s.binding-fine in
+    let same : eqb (length cs) (length ss) ≡ true = rw (shares-length Z xs, keys-length cs) (grind) in
+    let many : ltb (length ss) (length f) ≡ false = rw (shares-length Z xs, keys-length cs) (grind (h.enough)) in
+    let all : all_known cs ss pk.verifying_shares ≡ true =
+      all_known-each cs ss pk.verifying_shares
+        (each-map _ _ cs (λ e m. has_key-shares Z e.0 xs m) (each-member cs)) known in
+    let ok = honest-verifies f pkg N K Z h signs in
+    rw (same, t, many, all, key, be, s.group-fine, ok) refl
+
+-- ---- One honest share passes `verify_signature_share`
+
+pub lookup-each : (P : ℕ × Commitments → Type 0) (x : ℕ) (l : List (ℕ × Commitments)) (c : Commitments) → Each P l
+    → lookup x l ≡ some c → (e : ℕ × Commitments) × P e × (e.0 ≡ x) × (e.1 ≡ c)
+lookup-each P x [] c h found = absurd (cc found)
+lookup-each P x (e ∷ es) c h found = go (eqb x e.0) refl (lookup-each P x es c h.1)
+  where
+    go : (b : Bool) → eqb x e.0 ≡ b → (lookup x es ≡ some c → (d : ℕ × Commitments) × P d × (d.0 ≡ x) × (d.1 ≡ c))
+      → (d : ℕ × Commitments) × P d × (d.0 ≡ x) × (d.1 ≡ c)
+    go true b rec = (e, h.0, sym (grind (b)), cc (rw b at found))
+    go false b rec = rec (rw b at found)
+
+pub same-self : (a : Spot) → same a a ≡ true
+same-self a = (text_eq-eq (element_bytes a) (element_bytes a)).1 refl
+
+pub honest-share : (f : List ℕ) (pkg : Package) (N : ℕ → Nonces) (K : ℕ → Key) (Z : ℕ → ℕ)
+    → Honest-signing f pkg N K → (x : ℕ) → sign pkg (N x) (K x) ≡ Ok (Z x)
+    → verify_signature_share x (Z x) (times_base (eval order f x)) (times_base (eval order f 0)) pkg ≡ Ok tt
+honest-share f pkg N K Z h x ok =
+    let cs = pkg.commitments in
+    let A = times_base (eval order f 0) in
+    let s = signed-is pkg (N x) (K x) (Z x) ok in
+    let prefix = binding_prefix A pkg.message cs in
+    let R = group_commitment prefix cs in
+    let c = challenge R A pkg.message in
+    let d = (N x).hiding in
+    let e = (N x).binding in
+    let rho = binding_factor prefix x in
+    let lambda = lagrange (keys cs) x in
+    let S = eval order f x in
+    let be : binding_error A cs ≡ none = rw (h.group-key x) at s.binding-fine in
+    let ce : challenge_error R A ≡ none = rw (h.group-key x) at s.challenge-fine in
+    let le : lagrange_error (keys cs) x ≡ none = rw (h.identifier x) at s.lagrange-fine in
+    let cm = s.found.0 in
+    let look : lookup x cs ≡ some cm = rw (h.identifier x) at s.found.1 in
+    let entry = lookup-each _ x cs cm h.committed look in
+    let hid : cm.hiding ≡ times_base d =
+      sym (ap (λ q. q.hiding) entry.3) ∙ entry.1.0 ∙ ap (λ y. times_base (N y).hiding) entry.2 in
+    let bin : cm.binding ≡ times_base e =
+      sym (ap (λ q. q.binding) entry.3) ∙ entry.1.1 ∙ ap (λ y. times_base (N y).binding) entry.2 in
+    let z : Z x ≡ share_of d e rho lambda S c = rw (h.identifier x, h.share x, h.group-key x) at s.value in
+    let left : times_base (Z x)
+        ≡ join (join (times_base d) (times_base (times order e rho))) (times_base (times order (times order lambda S) c)) =
+      ap times_base z ∙ base-plus (add d (mul e rho)) (mul (mul lambda S) c)
+        ∙ ap (λ a. join a (times_base (mul (mul lambda S) c))) (base-plus d (mul e rho)) in
+    let mid : mult rho cm.binding ≡ times_base (times order e rho) =
+      ap (mult rho) bin ∙ sym (base-times rho e) ∙ ap times_base (times-comm order rho e) in
+    let last : mult lambda (mult c (times_base S)) ≡ times_base (times order (times order lambda S) c) =
+      ap (mult lambda) (sym (base-times c S)) ∙ sym (base-times lambda (times order c S))
+        ∙ ap times_base (ring large (reify var) refl) in
+    let right : join (commitment_share prefix x cm) (mult lambda (mult c (times_base S)))
+        ≡ join (join (times_base d) (times_base (times order e rho))) (times_base (times order (times order lambda S) c)) =
+      rw (hid, mid, last) refl in
+    let holds : share_holds (Z x) (commitment_share prefix x cm) (times_base S) c lambda ≡ true =
+      rw (left, right) (same-self _) in
+    rw (be, s.group-fine, ce, le, look, holds) refl
+
+-- ---- Feldman's check: each share of the dealer passes `SecretShare::verify`
+
+-- The commitments of f, times the powers of x, added up: f(x) times the base point
+pub vss_sum-is : (x : ℕ) (f : List ℕ) (power : ℕ) (acc : Spot) → Fine acc
+    → vss_sum x (vss_commitment f) power acc ≡ join acc (times_base (times order power (eval order f x)))
+vss_sum-is x [] power acc fine =
+    sym (ap (λ n. join acc (times_base n)) (times-nothing order power) ∙ ap (join acc) base-zero ∙ join-zero-right acc fine)
+vss_sum-is x (c ∷ cs) power acc fine =
+    let term : mult power (times_base c) ≡ times_base (times order power c) = sym (base-times power c) in
+    let next = join acc (times_base (times order power c)) in
+    let fine-next : Fine next = join-fine acc _ fine (base-times-fine _) in
+    ap (λ a. vss_sum x (vss_commitment cs) (mul x power) (join acc a)) term
+      ∙ vss_sum-is x cs (mul x power) next fine-next
+      ∙ step-in acc (times order power c) _ fine
+      ∙ ap (λ n. join acc (times_base n)) (ring large (reify var) refl)
+
+pub evaluate_vss-is : (x : ℕ) (f : List ℕ) → evaluate_vss x (vss_commitment f) ≡ times_base (eval order f x)
+unfolding times
+evaluate_vss-is x f =
+    let e = eval order f x in
+    let one : 1 * e % order ≡ e = rw (the e) (mod-eq_of_lt (eval-below order large f x)) in
+    vss_sum-is x f 1 zero_spot zero-fine ∙ join-zero _ (base-times-fine _) ∙ ap times_base one
+  where
+    the : (e : ℕ) → 1 * e ≡ e
+    the e = omega
+
+pub dealer-share : (key : ℕ) (coefficients : List ℕ) (s : Share) → s.signing_share ≡ eval order (key ∷ coefficients) s.identifier
+    → s.commitment ≡ vss_commitment (key ∷ coefficients)
+    → verify_secret_share s ≡ Ok (times_base (eval order (key ∷ coefficients) s.identifier), times_base key)
+dealer-share key coefficients s value commitment =
+    let f = key ∷ coefficients in
+    let vs : evaluate_vss s.identifier s.commitment ≡ times_base (eval order f s.identifier) =
+      ap (evaluate_vss s.identifier) commitment ∙ evaluate_vss-is s.identifier f in
+    let check : same (times_base s.signing_share) (evaluate_vss s.identifier s.commitment) ≡ true =
+      rw (vs, value) (same-self _) in
+    rw (check, commitment, evaluate_vss-is s.identifier f) refl
+
+-- So each share that `split` makes passes, with its verifying share and the group key.
+pub split-shares : (key : ℕ) (coefficients ids : List ℕ)
+    → let f = key ∷ coefficients in
+      (x : ℕ) → (s : Share) → lookup x (share_pairs f (vss_commitment f) ids) ≡ some s
+      → verify_secret_share s ≡ Ok (times_base (eval order f x), times_base key)
+split-shares key coefficients [] x s found = absurd (cc found)
+split-shares key coefficients (y ∷ ys) x s found =
+    go (eqb x y) refl (split-shares key coefficients ys x s)
+  where
+    go : (b : Bool) → eqb x y ≡ b
+      → (lookup x (share_pairs (key ∷ coefficients) (vss_commitment (key ∷ coefficients)) ys) ≡ some s
+          → verify_secret_share s ≡ Ok (times_base (eval order (key ∷ coefficients) x), times_base key))
+      → verify_secret_share s ≡ Ok (times_base (eval order (key ∷ coefficients) x), times_base key)
+    go true b rec =
+      let is : s ≡ record { identifier = y; signing_share = eval order (key ∷ coefficients) y;
+          commitment = vss_commitment (key ∷ coefficients) } = sym (cc (rw b at found)) in
+      let xy : x ≡ y = grind (b) in
+      rw (is, xy) (dealer-share key coefficients _ refl refl)
+    go false b rec = rec (rw b at found)

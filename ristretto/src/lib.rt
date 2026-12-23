@@ -1,0 +1,17 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Ristretto255 on the curve of Ed25519, with scalars modulo its order, for FROST
+//!
+//! The field, points, scalars and table come from ed25519-dalek-rattle, and Ristretto255's encoding and decoding from
+//! schnorrkel-rattle, with their proofs.
+
+#![targets("x86_64-linux")]
+#![total]
+
+pub mod bytes;
+pub mod field;
+pub mod point;
+pub mod ristretto;
+pub mod scalar;
+pub mod table;

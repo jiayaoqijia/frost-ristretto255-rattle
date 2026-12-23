@@ -1,0 +1,525 @@
+-- Copyright 2026 The frost-ristretto255-rattle Authors
+-- SPDX-License-Identifier: GPL-3.0-only
+
+-- FROST(ristretto255, SHA-512): two-round threshold Schnorr signatures, as RFC 9591 defines them (sections 4 and 5,
+-- and 6.2 for the ciphersuite) and the Rust crates frost-core 3.0.0 and frost-ristretto255 3.0.0 compute them. Each
+-- function gives the error that the crate gives, in the crate's order.
+--
+-- Scalars are numbers below the order ℓ of the group, and the operations on them are those of the numbers modulo ℓ.
+-- Elements of the group are points of the curve of Ed25519 (`Spot`), with its group law; a point stands for its
+-- Ristretto255 class, and two points are the same element when their encodings are the same (RFC 9496, section 4.3).
+-- Maps from identifiers, which the crate keeps in a `BTreeMap`, are lists of pairs in the order of the identifiers.
+
+pub mod Lemmas
+pub mod Shamir
+
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌<◌, ◌^◌
+from Rattle.core.specs.Numbers.Bits use little_endian, of_little_endian
+from Rattle.field.specs use minus, over, plus, times
+from Rattle.frost_ristretto255.specs.Shamir use differences, eval, product
+from Rattle.frost_ristretto255.types use FieldError-Type, GroupError-Type
+from Rattle.frost_ristretto255.types use Error as Errors
+from Rattle.ristretto.specs use affine, equal, sha512
+pub from Rattle.ristretto.specs use order
+from Rattle.ristretto.specs.Lemmas.Curve use Spot, join, opposite, spot, zero_spot
+from Rattle.ristretto.specs.Lemmas.Multiples use mult
+from Rattle.ristretto.specs.Lemmas.Signing use base_spot
+from Rattle.ristretto.specs.Ristretto use point_bytes, ristretto_decode, ristretto_encode
+from RattleGenerated.Prelude use Bool, Err, Ok, Result, cond, eqb, false, ltb, not, true, ⊤, ◌&&◌, ◌||◌
+from native.List use length, replicate
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+
+-- The crate's errors: those with culprits hold identifiers.
+abbrev pub Error : Type 0
+Error = Errors (List ℕ) ℕ
+
+-- ---- Scalars
+
+abbrev pub add : ℕ → ℕ → ℕ
+add a b = plus order a b
+
+abbrev pub mul : ℕ → ℕ → ℕ
+mul a b = times order a b
+
+abbrev pub sub : ℕ → ℕ → ℕ
+sub a b = minus order a b
+
+-- 32 bytes, little-endian (section 6.2: SerializeScalar)
+abbrev pub scalar_bytes : ℕ → List ℕ
+scalar_bytes n = little_endian 32 n
+
+-- DeserializeScalar: the number of 32 bytes, if it is below ℓ
+abbrev pub scalar_of_bytes : List ℕ → Result ℕ Error
+scalar_of_bytes bytes =
+    cond (ltb (of_little_endian bytes) order) (Ok (of_little_endian bytes)) (Err (Errors.FieldError FieldError-Type.MalformedScalar))
+
+-- ---- Elements
+
+abbrev pub element_bytes : Spot → List ℕ
+element_bytes a = point_bytes a
+
+abbrev pub zeros : List ℕ
+zeros = [ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 ]
+
+-- Ristretto255 encodes the identity, and only it, as 32 zero bytes.
+abbrev pub is_identity : Spot → Bool
+is_identity a = equal (element_bytes a) zeros
+
+-- The same element of the group
+abbrev pub same : Spot → Spot → Bool
+same a b = equal (element_bytes a) (element_bytes b)
+
+abbrev pub identity_error : Error
+identity_error = Errors.GroupError GroupError-Type.InvalidIdentityElement
+
+-- SerializeElement, which refuses the identity
+abbrev pub serialize : Spot → Result (List ℕ) Error
+serialize a = cond (is_identity a) (Err identity_error) (Ok (element_bytes a))
+
+-- DeserializeElement, which refuses the identity
+abbrev pub element_of_bytes : List ℕ → Result Spot Error
+element_of_bytes bytes =
+    elim (ristretto_decode bytes) [
+      | none ↦ Err (Errors.GroupError GroupError-Type.MalformedElement)
+      | some P ↦ cond (is_identity (spot P.X P.Y)) (Err identity_error) (Ok (spot P.X P.Y))
+    ]
+
+-- G times a scalar
+abbrev pub times_base : ℕ → Spot
+times_base n = mult n base_spot
+
+-- ---- Hashes (section 6.2)
+
+-- "FROST-RISTRETTO255-SHA512-v1"
+abbrev pub context : List ℕ
+context = [ 70, 82, 79, 83, 84, 45, 82, 73, 83, 84, 82, 69, 84, 84, 79, 50, 53, 53, 45, 83, 72, 65, 53, 49, 50, 45, 118, 49 ]
+
+abbrev pub rho_tag : List ℕ
+rho_tag = [ 114, 104, 111 ]
+
+abbrev pub chal_tag : List ℕ
+chal_tag = [ 99, 104, 97, 108 ]
+
+abbrev pub nonce_tag : List ℕ
+nonce_tag = [ 110, 111, 110, 99, 101 ]
+
+abbrev pub msg_tag : List ℕ
+msg_tag = [ 109, 115, 103 ]
+
+abbrev pub com_tag : List ℕ
+com_tag = [ 99, 111, 109 ]
+
+abbrev pub hash : List ℕ → List ℕ → List ℕ
+hash tag m = sha512 (context ++ tag ++ m)
+
+-- The scalar of 64 bytes, little-endian, modulo ℓ
+abbrev pub wide : List ℕ → ℕ
+wide bytes = of_little_endian bytes % order
+
+abbrev pub H1 : List ℕ → ℕ
+H1 m = wide (hash rho_tag m)
+
+abbrev pub H2 : List ℕ → ℕ
+H2 m = wide (hash chal_tag m)
+
+abbrev pub H3 : List ℕ → ℕ
+H3 m = wide (hash nonce_tag m)
+
+abbrev pub H4 : List ℕ → List ℕ
+H4 m = hash msg_tag m
+
+abbrev pub H5 : List ℕ → List ℕ
+H5 m = hash com_tag m
+
+-- ---- Identifiers
+
+-- `Identifier::try_from(u16)`
+abbrev pub identifier_of : ℕ → Result ℕ Error
+identifier_of n = cond (eqb n 0) (Err (Errors.FieldError FieldError-Type.InvalidZeroScalar)) (Ok n)
+
+-- `Identifier::deserialize`
+abbrev pub identifier_of_bytes : List ℕ → Result ℕ Error
+identifier_of_bytes bytes =
+    elim (scalar_of_bytes bytes) [
+      | Err e ↦ Err e
+      | Ok n ↦ cond (eqb n 0) (Err (Errors.FieldError FieldError-Type.InvalidZeroScalar)) (Ok n)
+    ]
+
+-- ---- Maps from identifiers
+
+-- `BTreeMap::insert`: the pair takes its place in the order, or the place of the pair with its identifier.
+abbrev pub insert : {A : Type 0} → ℕ → A → List (ℕ × A) → List (ℕ × A)
+insert k v [] = (k, v) ∷ []
+insert k v (e ∷ es) = cond (ltb k e.0) ((k, v) ∷ e ∷ es) (cond (eqb k e.0) ((k, v) ∷ es) (e ∷ insert k v es))
+
+-- A map made by inserting the pairs one after the other into `acc`
+abbrev pub from_list : {A : Type 0} → List (ℕ × A) → List (ℕ × A) → List (ℕ × A)
+from_list acc [] = acc
+from_list acc (e ∷ es) = from_list (insert e.0 e.1 acc) es
+
+abbrev pub lookup : {A : Type 0} → ℕ → List (ℕ × A) → Option A
+lookup k [] = none
+lookup k (e ∷ es) = cond (eqb k e.0) (some e.1) (lookup k es)
+
+abbrev pub has_key : {A : Type 0} → ℕ → List (ℕ × A) → Bool
+has_key k [] = false
+has_key k (e ∷ es) = eqb k e.0 || has_key k es
+
+abbrev pub keys : {A : Type 0} → List (ℕ × A) → List ℕ
+keys [] = []
+keys (e ∷ es) = e.0 ∷ keys es
+
+-- ---- Commitments (section 4.3)
+
+pub record Commitments : Type 0 where
+  pub hiding : Spot
+  pub binding : Spot
+
+-- The two commitments are the same elements.
+abbrev pub same_commitments : Commitments → Commitments → Bool
+same_commitments a b = same a.hiding b.hiding && same a.binding b.binding
+
+abbrev pub has_identity : List (ℕ × Commitments) → Bool
+has_identity [] = false
+has_identity (e ∷ es) = is_identity e.1.hiding || is_identity e.1.binding || has_identity es
+
+-- encode_group_commitment_list, when no commitment is the identity
+abbrev pub commitments_bytes : List (ℕ × Commitments) → List ℕ
+commitments_bytes [] = []
+commitments_bytes (e ∷ es) =
+    scalar_bytes e.0 ++ element_bytes e.1.hiding ++ element_bytes e.1.binding ++ commitments_bytes es
+
+-- What the binding factor of each signer starts with
+abbrev pub binding_prefix : Spot → List ℕ → List (ℕ × Commitments) → List ℕ
+binding_prefix vk m cs = element_bytes vk ++ H4 m ++ H5 (commitments_bytes cs)
+
+-- compute_binding_factors refuses a group key or a commitment that is the identity, since it serializes them.
+abbrev pub binding_error : Spot → List (ℕ × Commitments) → Option Error
+binding_error vk cs = cond (is_identity vk || has_identity cs) (some identity_error) none
+
+abbrev pub binding_factor : List ℕ → ℕ → ℕ
+binding_factor prefix id = H1 (prefix ++ scalar_bytes id)
+
+-- compute_group_commitment: the hiding commitments, added up from the identity, plus the binding commitments times
+-- their factors, added up from the identity
+abbrev pub hidings : List (ℕ × Commitments) → Spot → Spot
+hidings [] acc = acc
+hidings (e ∷ es) acc = hidings es (join acc e.1.hiding)
+
+abbrev pub bindings : List ℕ → List (ℕ × Commitments) → Spot → Spot
+bindings prefix [] acc = acc
+bindings prefix (e ∷ es) acc = bindings prefix es (join acc (mult (binding_factor prefix e.0) e.1.binding))
+
+abbrev pub group_commitment : List ℕ → List (ℕ × Commitments) → Spot
+group_commitment prefix cs = join (hidings cs zero_spot) (bindings prefix cs zero_spot)
+
+abbrev pub group_commitment_error : List (ℕ × Commitments) → Option Error
+group_commitment_error cs = cond (has_identity cs) (some Errors.IdentityCommitment) none
+
+-- What the commitments of one signer add to the group commitment
+abbrev pub commitment_share : List ℕ → ℕ → Commitments → Spot
+commitment_share prefix id c = join c.hiding (mult (binding_factor prefix id) c.binding)
+
+-- ---- Lagrange coefficients (section 4.2)
+
+abbrev pub has : ℕ → List ℕ → Bool
+has x [] = false
+has x (y ∷ ys) = eqb y x || has x ys
+
+-- The list without x
+abbrev pub others : ℕ → List ℕ → List ℕ
+others x [] = []
+others x (y ∷ ys) = cond (eqb y x) (others x ys) (y ∷ others x ys)
+
+abbrev pub numerator : List ℕ → ℕ → ℕ
+numerator xs x = product order 1 (others x xs)
+
+abbrev pub denominator : List ℕ → ℕ → ℕ
+denominator xs x = product order 1 (differences order x (others x xs))
+
+abbrev pub lagrange_error : List ℕ → ℕ → Option Error
+lagrange_error [] x = some Errors.IncorrectNumberOfIdentifiers
+lagrange_error (y ∷ ys) x =
+    cond (has x (y ∷ ys))
+      (cond (eqb (denominator (y ∷ ys) x) 0) (some Errors.DuplicatedIdentifier) none)
+      (some Errors.UnknownIdentifier)
+
+abbrev pub lagrange : List ℕ → ℕ → ℕ
+lagrange xs x = over order (numerator xs x) (denominator xs x)
+
+-- ---- The challenge (section 4.6)
+
+abbrev pub challenge_error : Spot → Spot → Option Error
+challenge_error R vk = cond (is_identity R || is_identity vk) (some identity_error) none
+
+abbrev pub challenge : Spot → Spot → List ℕ → ℕ
+challenge R vk m = H2 (element_bytes R ++ element_bytes vk ++ m)
+
+-- ---- Keys (section 5 and appendix C)
+
+pub record Share : Type 0 where
+  pub identifier : ℕ
+  pub signing_share : ℕ
+  pub commitment : List Spot
+
+pub record Key : Type 0 where
+  pub identifier : ℕ
+  pub signing_share : ℕ
+  pub verifying_share : Spot
+  pub verifying_key : Spot
+  pub min_signers : ℕ
+
+pub record Public : Type 0 where
+  pub verifying_shares : List (ℕ × Spot)
+  pub verifying_key : Spot
+  pub min_signers : Option ℕ
+
+abbrev pub signers_error : ℕ → ℕ → Option Error
+signers_error min max =
+    cond (ltb min 2) (some Errors.InvalidMinSigners)
+      (cond (ltb max 2) (some Errors.InvalidMaxSigners) (cond (ltb max min) (some Errors.InvalidMinSigners) none))
+
+abbrev pub repeats : List ℕ → Bool
+repeats [] = false
+repeats (x ∷ xs) = has x xs || repeats xs
+
+-- 1, 2, ..., n
+abbrev pub count_from : ℕ → ℕ → List ℕ
+count_from k zero = []
+count_from k (suc n) = k ∷ count_from (suc k) n
+
+abbrev pub default_identifiers : ℕ → List ℕ
+default_identifiers n = count_from 1 n
+
+abbrev pub vss_commitment : List ℕ → List Spot
+vss_commitment [] = []
+vss_commitment (a ∷ rest) = times_base a ∷ vss_commitment rest
+
+-- The pairs of each identifier and its share, in the order of the identifiers given
+abbrev pub share_pairs : List ℕ → List Spot → List ℕ → List (ℕ × Share)
+share_pairs f C [] = []
+share_pairs f C (x ∷ xs) =
+    (x, record { identifier = x; signing_share = eval order f x; commitment = C }) ∷ share_pairs f C xs
+
+abbrev pub verifying_pairs : List ℕ → List ℕ → List (ℕ × Spot)
+verifying_pairs f [] = []
+verifying_pairs f (x ∷ xs) = (x, times_base (eval order f x)) ∷ verifying_pairs f xs
+
+-- After the checks of the sizes: the error of the coefficients or identifiers, or the shares and the public keys
+abbrev pub split_with : (key : ℕ) (coefficients : List ℕ) (min : ℕ) (ids : List ℕ)
+    → Result (List (ℕ × Share) × Public) Error
+split_with key coefficients min ids =
+    cond (not (eqb (length coefficients) (min - 1))) (Err Errors.InvalidCoefficients)
+      (cond (repeats ids) (Err Errors.DuplicatedIdentifier)
+        (Ok (from_list [] (share_pairs (key ∷ coefficients) (vss_commitment (key ∷ coefficients)) ids),
+          record {
+            verifying_shares = from_list [] (verifying_pairs (key ∷ coefficients) ids); verifying_key = times_base key;
+            min_signers = some min })))
+
+-- `split` with the coefficients that it would draw: the error of validate_num_of_signers, of the number of
+-- identifiers, of the number of coefficients, or of identifiers that repeat; else the shares and the public keys
+abbrev pub split : (key : ℕ) (coefficients : List ℕ) (max min : ℕ) (custom : Option (List ℕ))
+    → Result (List (ℕ × Share) × Public) Error
+split key coefficients max min custom =
+    elim (signers_error min max) [
+      | some e ↦ Err e
+      | none ↦
+          elim custom [
+            | some ids ↦
+                cond (eqb (length ids) max) (split_with key coefficients min ids) (Err Errors.IncorrectNumberOfIdentifiers)
+            | none ↦ split_with key coefficients min (default_identifiers max)
+          ]
+    ]
+
+-- evaluate_vss: the commitments times the powers of x, added up from the identity
+abbrev pub vss_sum : ℕ → List Spot → ℕ → Spot → Spot
+vss_sum x [] power acc = acc
+vss_sum x (C ∷ Cs) power acc = vss_sum x Cs (mul x power) (join acc (mult power C))
+
+abbrev pub evaluate_vss : ℕ → List Spot → Spot
+evaluate_vss x C = vss_sum x C 1 zero_spot
+
+-- `SecretShare::verify`: the verifying share and the group key
+abbrev pub verify_secret_share : Share → Result (Spot × Spot) Error
+verify_secret_share s =
+    cond (not (same (times_base s.signing_share) (evaluate_vss s.identifier s.commitment)))
+      (Err (Errors.InvalidSecretShare none))
+      (elim s.commitment [
+        | [] ↦ Err Errors.MissingCommitment
+        | C ∷ _ ↦ Ok (evaluate_vss s.identifier s.commitment, C)
+      ])
+
+-- `KeyPackage::try_from(SecretShare)`
+abbrev pub key_package : Share → Result Key Error
+key_package s =
+    elim (verify_secret_share s) [
+      | Err e ↦ Err e
+      | Ok keys ↦ Ok (record {
+          identifier = s.identifier; signing_share = s.signing_share; verifying_share = keys.0;
+          verifying_key = keys.1; min_signers = length s.commitment % 2 ^ 16 })
+    ]
+
+-- ---- Round one (section 5.1)
+
+pub record Nonces : Type 0 where
+  pub hiding : ℕ
+  pub binding : ℕ
+  pub commitments : Commitments
+
+-- nonce_generate, with the 32 random bytes given
+abbrev pub nonce_generate : List ℕ → ℕ → ℕ
+nonce_generate random secret = H3 (random ++ scalar_bytes secret)
+
+abbrev pub commit : ℕ → List ℕ → List ℕ → Nonces
+commit secret hiding_random binding_random =
+    let d = nonce_generate hiding_random secret in
+    let e = nonce_generate binding_random secret in
+    record { hiding = d; binding = e; commitments = record { hiding = times_base d; binding = times_base e } }
+
+-- ---- Round two (section 5.2)
+
+pub record Package : Type 0 where
+  pub commitments : List (ℕ × Commitments)
+  pub message : List ℕ
+
+abbrev pub share_of : (d e rho lambda s c : ℕ) → ℕ
+share_of d e rho lambda s c = add (add d (mul e rho)) (mul (mul lambda s) c)
+
+-- After the checks of the commitments
+abbrev pub signed : Package → Nonces → Key → Result ℕ Error
+signed pkg n k =
+    let cs = pkg.commitments in
+    let prefix = binding_prefix k.verifying_key pkg.message cs in
+    let R = group_commitment prefix cs in
+    elim (binding_error k.verifying_key cs) [
+      | some e ↦ Err e
+      | none ↦ elim (group_commitment_error cs) [
+          | some e ↦ Err e
+          | none ↦ elim (lagrange_error (keys cs) k.identifier) [
+              | some e ↦ Err e
+              | none ↦ elim (challenge_error R k.verifying_key) [
+                  | some e ↦ Err e
+                  | none ↦ Ok (share_of n.hiding n.binding (binding_factor prefix k.identifier)
+                      (lagrange (keys cs) k.identifier) k.signing_share (challenge R k.verifying_key pkg.message))
+                ]
+            ]
+        ]
+    ]
+
+-- `round2::sign`
+abbrev pub sign : Package → Nonces → Key → Result ℕ Error
+sign pkg n k =
+    cond (ltb (length pkg.commitments) k.min_signers) (Err Errors.IncorrectNumberOfCommitments)
+      (elim (lookup k.identifier pkg.commitments) [
+        | none ↦ Err Errors.MissingCommitment
+        | some c ↦ cond (same_commitments n.commitments c) (signed pkg n k) (Err Errors.IncorrectCommitment)
+      ])
+
+-- ---- Signatures (appendix B)
+
+pub record Signature : Type 0 where
+  pub R : Spot
+  pub z : ℕ
+
+-- zB - cA - R
+abbrev pub difference : Spot → ℕ → Signature → Spot
+difference A c sig = join (join (times_base sig.z) (opposite (mult c A))) (opposite sig.R)
+
+-- `VerifyingKey::verify`
+abbrev pub verify : Spot → List ℕ → Signature → Result ⊤ Error
+verify A m sig =
+    elim (challenge_error sig.R A) [
+      | some e ↦ Err e
+      | none ↦ cond (is_identity (difference A (challenge sig.R A m) sig)) (Ok tt) (Err Errors.InvalidSignature)
+    ]
+
+-- The check of one signature share: zG = R_i + VS_i c λ (section 5.4)
+abbrev pub share_holds : (z : ℕ) (Ri VS : Spot) (c lambda : ℕ) → Bool
+share_holds z Ri VS c lambda = same (times_base z) (join Ri (mult lambda (mult c VS)))
+
+-- ---- Aggregation (section 5.3)
+
+abbrev pub sum_shares : List (ℕ × ℕ) → ℕ → ℕ
+sum_shares [] acc = acc
+sum_shares (e ∷ es) acc = sum_shares es (add acc e.1)
+
+abbrev pub all_known : List (ℕ × Commitments) → List (ℕ × ℕ) → List (ℕ × Spot) → Bool
+all_known [] ss vs = true
+all_known (e ∷ es) ss vs = has_key e.0 ss && has_key e.0 vs && all_known es ss vs
+
+abbrev pub too_few : Option ℕ → ℕ → Bool
+too_few none n = false
+too_few (some m) n = ltb n m
+
+-- detect_cheater, from the first share on: the first share that fails its check, or the error that stops the search
+abbrev pub cheater : Package → Public → List ℕ → Spot → ℕ → List (ℕ × ℕ) → Error
+cheater pkg pk prefix R c [] = Errors.InvalidSignature
+cheater pkg pk prefix R c (e ∷ es) =
+    elim (lookup e.0 pk.verifying_shares) [
+      | none ↦ Errors.UnknownIdentifier
+      | some VS ↦ elim (lagrange_error (keys pkg.commitments) e.0) [
+          | some err ↦ err
+          | none ↦ elim (lookup e.0 pkg.commitments) [
+              | none ↦ Errors.UnknownIdentifier
+              | some cm ↦
+                  cond (share_holds e.1 (commitment_share prefix e.0 cm) VS c (lagrange (keys pkg.commitments) e.0))
+                    (cheater pkg pk prefix R c es)
+                    (Errors.InvalidSignatureShare (e.0 ∷ []))
+            ]
+        ]
+    ]
+
+-- After the checks of the shares
+abbrev pub aggregated : Package → List (ℕ × ℕ) → Public → Result Signature Error
+aggregated pkg ss pk =
+    let cs = pkg.commitments in
+    let prefix = binding_prefix pk.verifying_key pkg.message cs in
+    let R = group_commitment prefix cs in
+    let sig : Signature = record { R = R; z = sum_shares ss 0 } in
+    elim (binding_error pk.verifying_key cs) [
+      | some e ↦ Err e
+      | none ↦ elim (group_commitment_error cs) [
+          | some e ↦ Err e
+          | none ↦ elim (verify pk.verifying_key pkg.message sig) [
+              | Ok _ ↦ Ok sig
+              | Err _ ↦ elim (challenge_error R pk.verifying_key) [
+                  | some e ↦ Err e
+                  | none ↦ Err (cheater pkg pk prefix R (challenge R pk.verifying_key pkg.message) ss)
+                ]
+            ]
+        ]
+    ]
+
+-- `aggregate`, which finds the first cheater when the signature fails
+abbrev pub aggregate : Package → List (ℕ × ℕ) → Public → Result Signature Error
+aggregate pkg ss pk =
+    cond (not (eqb (length pkg.commitments) (length ss))) (Err Errors.UnknownIdentifier)
+      (cond (too_few pk.min_signers (length ss)) (Err Errors.IncorrectNumberOfShares)
+        (cond (all_known pkg.commitments ss pk.verifying_shares) (aggregated pkg ss pk) (Err Errors.UnknownIdentifier)))
+
+-- `verify_signature_share`, which checks one share outside of `aggregate`
+abbrev pub verify_signature_share : (id z : ℕ) → Spot → Spot → Package → Result ⊤ Error
+verify_signature_share id z VS vk pkg =
+    let cs = pkg.commitments in
+    let prefix = binding_prefix vk pkg.message cs in
+    let R = group_commitment prefix cs in
+    elim (binding_error vk cs) [
+      | some e ↦ Err e
+      | none ↦ elim (group_commitment_error cs) [
+          | some e ↦ Err e
+          | none ↦ elim (challenge_error R vk) [
+              | some e ↦ Err e
+              | none ↦ elim (lagrange_error (keys cs) id) [
+                  | some e ↦ Err e
+                  | none ↦ elim (lookup id cs) [
+                      | none ↦ Err Errors.UnknownIdentifier
+                      | some cm ↦
+                          cond (share_holds z (commitment_share prefix id cm) VS (challenge R vk pkg.message)
+                              (lagrange (keys cs) id))
+                            (Ok tt) (Err (Errors.InvalidSignatureShare (id ∷ [])))
+                    ]
+                ]
+            ]
+        ]
+    ]

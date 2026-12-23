@@ -1,0 +1,57 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Maps from identifiers, which frost-core keeps in a `BTreeMap`: here a vector of pairs in the order of the
+//! identifiers, with the same insert and lookup. Identifiers are public, so these branch on them.
+
+use crate::identifier::Identifier;
+
+/// `BTreeMap::insert`: the pair goes where its identifier belongs, or replaces the pair with that identifier.
+pub fn insert<V: Drop>(map: &mut Vec<(Identifier, V)>, id: Identifier, value: V)
+    ensures { map.new ≡ specs.insert id value map.old }
+{
+    let mut i = 0;
+    while i < map.len() && map[i].0.less(&id) {
+        i += 1;
+    }
+    if i < map.len() && id.equals(&map[i].0) {
+        map[i] = (id, value);
+    } else {
+        map.insert(i, (id, value));
+    }
+}
+
+/// The map of the pairs, inserted one after the other
+pub fn from_pairs<V: Copy>(pairs: &[(Identifier, V)]) -> Vec<(Identifier, V)>
+    ensures { result ≡ specs.from_list [] pairs.now }
+{
+    let mut map = Vec::new();
+    for &(id, value) in pairs {
+        insert(&mut map, id, value);
+    }
+    map
+}
+
+/// `BTreeMap::get`
+pub fn get<V: Copy>(map: &[(Identifier, V)], id: Identifier) -> Option<V>
+    ensures { result ≡ specs.lookup id map.now }
+{
+    for &(key, value) in map {
+        if id.equals(&key) {
+            return Some(value);
+        }
+    }
+    None
+}
+
+/// `BTreeMap::contains_key`
+pub fn contains<V>(map: &[(Identifier, V)], id: Identifier) -> bool
+    ensures { result ≡ specs.has_key id map.now }
+{
+    for pair in map {
+        if id.equals(&pair.0) {
+            return true;
+        }
+    }
+    false
+}

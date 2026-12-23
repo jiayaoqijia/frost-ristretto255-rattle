@@ -1,0 +1,83 @@
+// Copyright 2026 The frost-ristretto255-rattle Authors
+// SPDX-License-Identifier: GPL-3.0-only
+
+//! Identifiers of participants: scalars other than 0, ordered by their value.
+
+use std::marker::Model;
+
+use crate::{Error, FieldError};
+use crate::scalar::Scalar;
+
+#[derive(Clone, Copy)]
+pub struct Identifier {
+    s: Scalar,
+    ghost nonzero: { 0 < s },
+}
+
+impl Model for Identifier {
+    ghost Value = { ℕ };
+    ghost Identifier = { λ s. s };
+}
+
+impl Identifier {
+    /// `Identifier::try_from(u16)`: the number n, which may not be 0
+    pub fn try_from(n: u16) -> Result<Identifier, Error>
+        ensures { result ≡ specs.identifier_of n }
+    {
+        if n == 0 {
+            return Err(Error::FieldError(FieldError::InvalidZeroScalar));
+        }
+        Ok(Identifier { s: Scalar::from_u16(n) })
+    }
+
+    /// The number n, which is not 0
+    pub fn from_u16_nonzero(n: u16) -> Identifier
+        requires { 0 < n }
+        ensures { result ≡ n }
+    {
+        Identifier { s: Scalar::from_u16(n) }
+    }
+
+    /// `Identifier::deserialize`: 32 bytes of a scalar other than 0
+    pub fn deserialize(bytes: &[u8]) -> Result<Identifier, Error>
+        ensures {
+            result ≡ cond (eqb (length bytes.now) 32) (specs.identifier_of_bytes bytes.now)
+              (Err (types.Error.FieldError types.FieldError-Type.MalformedScalar))
+        }
+    {
+        match Scalar::deserialize(bytes) {
+            Ok(s) => {
+                if s.is_zero() {
+                    return Err(Error::FieldError(FieldError::InvalidZeroScalar));
+                }
+                Ok(Identifier { s })
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn serialize(&self) -> [u8; 32]
+        ensures { result ≡ specs.scalar_bytes self.now }
+    {
+        self.s.serialize()
+    }
+
+    pub fn to_scalar(self) -> Scalar
+        ensures { result ≡ self }
+    {
+        self.s
+    }
+
+    pub fn equals(&self, other: &Identifier) -> bool
+        ensures { result ≡ eqb self.now other.now }
+    {
+        self.s.equals(&other.s)
+    }
+
+    /// The order of identifiers, by their value
+    pub fn less(&self, other: &Identifier) -> bool
+        ensures { result ≡ ltb self.now other.now }
+    {
+        self.s.less_vartime(&other.s)
+    }
+}
